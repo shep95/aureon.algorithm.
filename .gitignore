@@ -5,3 +5,4 @@ base/
 __pycache__/
 .pytest_cache/
 !model/aureon-imatrix.gguf
+!model-mini/aureon-mini-imatrix.gguf

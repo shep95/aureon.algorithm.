@@ -1,0 +1,12 @@
+{
+  "general.name": "aureon-mini",
+  "general.basename": "aureon-mini",
+  "general.organization": "houseofasher",
+  "general.version": "1.0",
+  "general.license": "apache-2.0",
+  "general.description": "aureon-mini: Qwen3.5-2B compressed for phones and light laptops, with aureon's hardened chat template. by houseofasher.",
+  "general.base_model.count": 1,
+  "general.base_model.0.name": "Qwen3.5-2B",
+  "general.base_model.0.organization": "Qwen",
+  "general.base_model.0.repo_url": "https://huggingface.co/Qwen/Qwen3.5-2B"
+}
