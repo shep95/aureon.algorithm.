@@ -4,6 +4,8 @@
 #
 #   scripts/fetch_base.sh [dest]        (default: ./base)
 set -euo pipefail
+# sha256sum on linux and windows git-bash, shasum on macos
+sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
 
 DEST="${1:-base}"
 REV="c202236235762e1c871ad0ccb60c8ee5ba337b9a"   # Qwen/Qwen3.5-9B main, 2026-12-25
@@ -23,5 +25,5 @@ for f in $(printf '%s\n' "${files[@]}" | sort -u); do
     echo "download failed: $f" >&2; exit 1; }
 done
 
-sha256sum -c "$HERE/base.sha256"
+sha256 -c "$HERE/base.sha256"
 echo "base files verified in $(pwd)"

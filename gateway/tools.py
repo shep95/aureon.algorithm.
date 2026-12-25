@@ -8,6 +8,7 @@ search cannot leave its folder, and python is off unless the owner turns it on.
 from __future__ import annotations
 
 import ast
+import html as htmlmod
 import datetime as dt
 import ipaddress
 import json
@@ -26,13 +27,22 @@ import urllib.parse
 import urllib.request
 from collections import Counter
 
-SECRET = re.compile(r"(?i)\b(api[_-]?key|secret|token|password|passwd|authorization|bearer)\b(\s*[:=]\s*|\s+)([^\s\"',;]{6,})")
-KEY_SHAPES = re.compile(r"\b(sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|xox[abp]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b")
+# "password: hunter2x", "api_key=abc123..." , "Authorization: Bearer xyz..."; with only a space after
+# the word, the value must look like a credential (a digit or symbol, 8+ chars) so ordinary
+# phrases such as "password manager" or "token budget" are left alone
+SECRET = re.compile(r"(?i)\b(api[_-]?key|secret|token|password|passwd|pwd|authorization|bearer)\b"
+                    r"(?:(\s*[:=]\s*(?:bearer\s+)?)([^\s\"',;]{6,})|(\s+)(?=[^\s\"',;]*[0-9_\-/+])([^\s\"',;]{8,}))")
+KEY_SHAPES = re.compile(
+    r"\b(sk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}|sk_(?:live|test)_[A-Za-z0-9]{16,}|rk_(?:live|test)_[A-Za-z0-9]{16,}"
+    r"|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{30,}|xox[abprs]-[A-Za-z0-9-]{10,}"
+    r"|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|hf_[A-Za-z0-9]{30,}|glpat-[A-Za-z0-9_-]{20,}"
+    r"|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"  # jwt
+    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----)")
 
 
 def redact(text: str) -> str:
     """Hide credentials before the model (or a log) sees them."""
-    text = SECRET.sub(lambda m: f"{m.group(1)}{m.group(2)}[redacted]", text)
+    text = SECRET.sub(lambda m: f"{m.group(1)}{m.group(2) or m.group(4)}[redacted]", text)
     return KEY_SHAPES.sub("[redacted]", text)
 
 
@@ -69,15 +79,19 @@ def calculate(expression: str) -> str:
             args = [ev(a) for a in node.args]
             if node.func.id == "factorial" and args and args[0] > 1000:
                 raise ValueError("factorial too large")
+            if node.func.id in ("comb", "perm") and any(abs(a) > 100000 for a in args):
+                raise ValueError("numbers too large for comb/perm")
             return _FUNCS[node.func.id](*args)
         raise ValueError(f"not allowed: {type(node).__name__}")
 
     try:
         value = ev(ast.parse(expression.replace("^", "**"), mode="eval"))
-    except (ValueError, SyntaxError, TypeError, ZeroDivisionError, OverflowError) as e:
+    except (ValueError, SyntaxError, TypeError, ZeroDivisionError, OverflowError, RecursionError, MemoryError) as e:
         return f"error: {e}"
     if isinstance(value, float) and value.is_integer() and abs(value) < 1e15:
         value = int(value)
+    if isinstance(value, int) and value.bit_length() > 3300:  # ~1000 digits
+        return f"error: result has about {int(value.bit_length() * 0.30103)} digits, too many to show"
     return str(value)
 
 
@@ -164,10 +178,8 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 def _visible_text(html: str) -> str:
     html = re.sub(r"(?is)<(script|style|noscript|template)\b.*?</\1>", " ", html)
     html = re.sub(r"(?s)<!--.*?-->", " ", html)
-    html = re.sub(r"(?i)</(p|div|li|tr|h[1-6]|br|section|article)>", "\n", html)
-    text = re.sub(r"<[^>]+>", " ", html)
-    for a, b in (("&nbsp;", " "), ("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", '"'), ("&#39;", "'")):
-        text = text.replace(a, b)
+    html = re.sub(r"(?i)<br\s*/?>|</(p|div|li|tr|h[1-6]|section|article|pre|blockquote)>", "\n", html)
+    text = htmlmod.unescape(re.sub(r"<[^>]+>", " ", html)).replace("\xa0", " ")
     return re.sub(r"\n\s*\n+", "\n\n", re.sub(r"[ \t]+", " ", text)).strip()
 
 
@@ -190,11 +202,17 @@ def fetch_url(url: str, max_chars: int = 12000) -> str:
         except (urllib.error.URLError, TimeoutError, OSError) as e:
             return f"error: {e}"
         with resp:
-            body = resp.read(MAX_FETCH + 1)
             ctype = resp.headers.get("content-type", "")
+            if ctype and not re.match(r"(?i)\s*(text/|application/(json|xml|xhtml\+xml|ld\+json|rss\+xml|atom\+xml))", ctype):
+                return f"error: not a text page ({ctype.split(';')[0]})"
+            body = resp.read(MAX_FETCH + 1)
+            charset = resp.headers.get_content_charset() or "utf-8"
         if len(body) > MAX_FETCH:
             return "error: page larger than 2 MB"
-        text = body.decode("utf-8", "replace")
+        try:
+            text = body.decode(charset, "replace")
+        except LookupError:
+            text = body.decode("utf-8", "replace")
         if "html" in ctype:
             text = _visible_text(text)
         return redact(text)[:max_chars]
@@ -202,7 +220,12 @@ def fetch_url(url: str, max_chars: int = 12000) -> str:
 
 
 # ---------------------------------------------------------------- file search
-_WORD = re.compile(r"[a-z0-9]+")
+# words in any language: letters and digits plus the combining marks that belong to them
+# (devanagari and other indic vowel signs, arabic and hebrew vowel points, accents)
+_MARKS = "\u0300-\u036f\u0483-\u0489\u0591-\u05bd\u05bf-\u05c7\u0610-\u061a\u064b-\u065f\u0670\u06d6-\u06ed" \
+         "\u0900-\u0dff\u0e31-\u0e3a\u0e47-\u0e4e\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f"
+_WORD = re.compile(f"(?:[^\\W_]|[{_MARKS}])+", re.UNICODE)
+_INDEX: dict[str, tuple[float, list]] = {}  # file -> (mtime, passages)
 
 
 def search_files(query: str, root: str | None = None, k: int = 5) -> str:
@@ -218,13 +241,18 @@ def search_files(query: str, root: str | None = None, k: int = 5) -> str:
             continue
         if not real.is_file() or base not in real.parents or real.suffix.lower() not in {".txt", ".md", ".rst", ".json", ".csv", ".py", ".ts", ".js", ".html"}:
             continue
-        if real.stat().st_size > 5_000_000:
+        st = real.stat()
+        if st.st_size > 5_000_000:
             continue
-        lines = real.read_text("utf-8", "replace").splitlines()
-        for i in range(0, len(lines), 12):
-            chunk = "\n".join(lines[i:i + 16]).strip()
-            if chunk:
-                passages.append((str(real.relative_to(base)), i + 1, chunk))
+        cached = _INDEX.get(str(real))
+        if cached and cached[0] == st.st_mtime:
+            file_passages = cached[1]
+        else:  # re-read only files that changed since the last search
+            lines = real.read_text("utf-8", "replace").splitlines()
+            file_passages = [(i + 1, "\n".join(lines[i:i + 16]).strip()) for i in range(0, len(lines), 12)]
+            file_passages = [(n, c) for n, c in file_passages if c]
+            _INDEX[str(real)] = (st.st_mtime, file_passages)
+        passages += [(str(real.relative_to(base)), n, c) for n, c in file_passages]
     if not passages:
         return "no documents found"
     docs = [_WORD.findall(p[2].lower()) for p in passages]
@@ -332,7 +360,7 @@ def ledger_add(claim: str, confidence: float, resolve_by: str, evidence: str = "
         return "error: confidence must be 0-1 and the claim must not be empty"
     path = _ledger_path()
     entries = ledger_entries(path)
-    entry = {"id": len(entries) + 1, "made": dt.date.today().isoformat(), "claim": claim.strip()[:500],
+    entry = {"id": max((e["id"] for e in entries), default=0) + 1, "made": dt.date.today().isoformat(), "claim": claim.strip()[:500],
              "confidence": round(conf, 2), "resolve_by": due.isoformat(), "evidence": evidence[:1000], "outcome": None}
     with path.open("a") as f:
         f.write(json.dumps(entry) + "\n")
@@ -353,7 +381,9 @@ def ledger_resolve(entry_id: int, outcome: bool) -> str:
         if e["id"] == int(entry_id):
             e["outcome"] = bool(outcome)
             e["resolved"] = dt.date.today().isoformat()
-            path.write_text("".join(json.dumps(x) + "\n" for x in entries))
+            tmp = path.with_suffix(path.suffix + ".tmp")
+            tmp.write_text("".join(json.dumps(x) + "\n" for x in entries))
+            tmp.replace(path)
             return f"prediction #{entry_id} marked {'right' if outcome else 'wrong'}"
     return f"error: no prediction #{entry_id}"
 

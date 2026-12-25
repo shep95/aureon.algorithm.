@@ -12,6 +12,8 @@
 # 18 GB intermediate file. Needs ~45 GB free disk and ~8 GB RAM. Run nothing
 # else heavy at the same time: the conversion alone can use most of 8 GB.
 set -euo pipefail
+# sha256sum on linux and windows git-bash, shasum on macos
+sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
 
 BASE="$(cd "${1:?base dir}" && pwd)"
 LLAMA="$(cd "${2:?llama.cpp dir}" && pwd)"
@@ -19,7 +21,7 @@ OUT="$(mkdir -p "${3:-dist}" && cd "${3:-dist}" && pwd)"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 QUANTS="${QUANTS:-Q4_K_M Q3_K_M}"
 
-(cd "$BASE" && sha256sum -c "$REPO/scripts/base.sha256")
+(cd "$BASE" && sha256 -c "$REPO/scripts/base.sha256")
 
 # aureon's folder: Qwen's weights (hard links, no copy) + aureon's own files.
 # vocab.json and merges.txt are left out: tokenizer.json already holds them.
@@ -56,4 +58,4 @@ for q in $QUANTS; do
     rm -f "$whole"
   fi
 done
-(cd "$OUT" && sha256sum aureon-9b-*.gguf > SHA256SUMS && cat SHA256SUMS)
+(cd "$OUT" && sha256 aureon-9b-*.gguf > SHA256SUMS && cat SHA256SUMS)

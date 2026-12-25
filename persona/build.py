@@ -33,7 +33,19 @@ ROUTES = {
 _TRIGGER = re.compile(r"^<!--\s*triggers:\s*(.+?)\s*-->\s*\n", re.S)
 
 
+_ROUTE_CACHE: dict = {"key": None, "routes": None}
+
+
 def _routes() -> dict[str, re.Pattern]:
+    """Cached until a branch file is added, removed or edited (checked by name and mtime)."""
+    files = sorted((HERE / "branches").glob("*.md"))
+    key = (str(HERE), tuple((f.name, f.stat().st_mtime) for f in files))
+    if _ROUTE_CACHE["key"] != key:
+        _ROUTE_CACHE.update(key=key, routes=_build_routes())
+    return _ROUTE_CACHE["routes"]
+
+
+def _build_routes() -> dict[str, re.Pattern]:
     """Built-in routes, plus any branch file that declares its own on its first line:
     <!-- triggers: regex -->. Drop a new .md file into branches/ and it's live (a plugin)."""
     routes = {k: re.compile(v, re.I) for k, v in ROUTES.items()}

@@ -1,6 +1,25 @@
 # changelog
 
 ## 1.2 (25 dec 2026)
+
+### 1.2 — algorithm review (every algorithm, one by one)
+- redaction: ordinary words ("password manager", "token budget") no longer redacted; 12 more key shapes caught (hf_, sk_live, github_pat_, AIza, glpat-, jwt, ...)
+- calculator: huge comb/perm and giant results refused fast instead of freezing or crashing
+- fetch: html entities decoded, page charset respected, binary files refused
+- search: words in any script (hindi, arabic, accents) indexed; index cached by file time
+- ledger: ids never repeat after edits; resolve writes atomically
+- text cleaning: no longer changes math (x², ½); variation-selector and soft-hyphen smuggling removed; more injection patterns
+- requests: bad message shapes rejected with a clear error instead of crashing
+- upstream: never re-sends after a timeout (was up to 30 min of double generation); retries only when the server is starting
+- agent: every tool call gets a result (calls past 4 marked skipped); identical calls 3 times stops the loop
+- streaming: held-back text sent before the final usage chunk
+- keys: constant-time compare
+- json schema: 3.0 counts as integer; anyOf/oneOf/allOf/const/uniqueItems/exclusive bounds; json found inside a sentence
+- token estimate: non-latin scripts counted closer to real (hindi was undercounted ~2.5x)
+- mcp: a hung server times out instead of hanging the agent; oversize replies refused
+- persona router: branch patterns cached until a file changes
+- scripts: work on macos (shasum, sysctl)
+- tests: 146 passing (30 new)
 - security: 12 fixes (forged browser requests, dns rebinding, llama-server keyed by default, key-guess
   rate limit, guarded streaming and agent answers, pinned fetch connections, no-network python,
   socket timeouts and request caps, malformed-request handling, job and board caps)

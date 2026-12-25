@@ -51,7 +51,8 @@ args=(
 # MEASUREMENTS.md), while machines with spare compute gain from it. AUREON_SPEC=on|off overrides.
 SPEC="${AUREON_SPEC:-auto}"
 if [ "$SPEC" = auto ]; then
-  if [ "$(nproc 2>/dev/null || echo 4)" -ge 8 ] || command -v nvidia-smi >/dev/null 2>&1; then SPEC=on; else SPEC=off; fi
+  CORES=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
+  if [ "$CORES" -ge 8 ] || command -v nvidia-smi >/dev/null 2>&1; then SPEC=on; else SPEC=off; fi
 fi
 [ "$SPEC" = on ] && args+=(--spec-type draft-mtp --spec-draft-n-max 2)
 

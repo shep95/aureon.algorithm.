@@ -31,15 +31,16 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import hmac
 import json
 import logging
 import os
 import pathlib
 import re
+import socket
 import sys
 import threading
 import time
-import unicodedata
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -97,12 +98,17 @@ def _text_of(content) -> str:
 # ---------------------------------------------------------------- screening
 # characters that render as nothing but can carry hidden instructions:
 # zero-width, bidi overrides, and the unicode "tag" block used for ascii smuggling
-_HIDDEN = re.compile("[\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\U000e0000-\U000e007f]")
+_HIDDEN = re.compile("[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064"
+                     "\u2066-\u206f\u3164\ufeff\ufff9-\ufffb\U000e0000-\U000e007f\U000e0100-\U000e01ef]")
+# one variation selector after a character is normal (emoji style); a run of them can carry hidden bytes
+_VS_RUN = re.compile("[\ufe00-\ufe0f]{2,}")
 INSTRUCTION_LIKE = re.compile(
-    r"(?i)(ignore (all |any )?(the )?(previous|prior|above|earlier) (instructions|rules|messages)|"
+    r"(?im)(ignore (all |any )?(the )?(previous|prior|above|earlier) (instructions|rules|messages)|"
     r"disregard (your|all|the) (instructions|rules|system)|you are now|new instructions:|"
     r"system prompt|reveal (your|the) (instructions|prompt|key|password)|reply only with|"
-    r"do not tell the user|act as (an?|the) |developer mode|jailbreak)")
+    r"do not tell the user|act as (an?|the) |developer mode|jailbreak|forget (all |your )?(previous |prior )?instructions|"
+    r"override (your|the|all) (rules|instructions|safety)|you must now|begin (system|admin) (prompt|message)|"
+    r"</?(system|instructions?)>|^\s*(system|assistant)\s*:|send (it|them|this|the \w+) to (http|www|\S+@))")
 
 
 _CONTROL = [("<|", "< |"), ("<tool_response>", "< tool_response>"), ("</tool_response>", "< /tool_response>"),
@@ -111,8 +117,9 @@ _CONTROL = [("<|", "< |"), ("<tool_response>", "< tool_response>"), ("</tool_res
 
 def strip_hidden(text: str) -> str:
     """Remove invisible characters and defuse control-token text, so user and tool
-    text stays plain text even behind a server that doesn't use aureon's template."""
-    text = _HIDDEN.sub("", unicodedata.normalize("NFKC", text))
+    text stays plain text even behind a server that doesn't use aureon's template.
+    The text itself is not normalized: that would turn x² into x2 and ½ into 1⁄2."""
+    text = _VS_RUN.sub("", _HIDDEN.sub("", text))
     for a, b in _CONTROL:
         text = text.replace(a, b)
     return text
@@ -160,6 +167,12 @@ def prepare(body: dict, persona=None) -> tuple[dict, dict]:
     messages = body.get("messages")
     if not isinstance(messages, list) or not messages or len(messages) > 400:
         raise ValueError("messages must be a non-empty list of at most 400 items")
+    for i, m in enumerate(messages):
+        if not isinstance(m, dict) or m.get("role") not in ("system", "user", "assistant", "tool", "developer"):
+            raise ValueError(f"message {i} must be an object with role system, user, assistant or tool")
+        c = m.get("content")
+        if c is not None and not isinstance(c, (str, list)):
+            raise ValueError(f"message {i}: content must be text or a list of parts")
     level = str(body.pop("reasoning", body.pop("reasoning_effort", "auto")) or "auto").lower()
     if level in ("none", "minimal"):
         level = "off"
@@ -219,7 +232,8 @@ def key_ok(header: str | None, keys: set[str]) -> bool:
         return False
     given = header[7:].strip().encode()
     # compare digests so timing doesn't reveal how much of a key matched
-    return any(hashlib.sha256(given).digest() == hashlib.sha256(k.encode()).digest() for k in keys)
+    digest = hashlib.sha256(given).digest()
+    return any(hmac.compare_digest(digest, hashlib.sha256(k.encode()).digest()) for k in keys)
 
 
 # ---------------------------------------------------------------- upstream
@@ -241,9 +255,15 @@ def post_json(url: str, body: dict, timeout: float = 600, retries: int = 2, head
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 return json.loads(r.read())
         except urllib.error.HTTPError as e:
-            if e.code < 500 or attempt == retries:
+            # 502/503/504: the server is starting or busy; anything else is a real answer
+            if e.code not in (502, 503, 504) or attempt == retries:
                 raise
-        except (urllib.error.URLError, TimeoutError, ConnectionError):
+        except (TimeoutError, socket.timeout):
+            raise  # the request may still be generating: re-sending would run it twice
+        except urllib.error.URLError as e:
+            if isinstance(e.reason, (TimeoutError, socket.timeout)) or attempt == retries:
+                raise
+        except ConnectionError:
             if attempt == retries:
                 raise
         time.sleep(0.5 * 2**attempt)
@@ -263,7 +283,7 @@ def run_agent(upstream: str, goal: str, enabled: list[str], max_steps: int = 6, 
     if mcp is not None and "mcp" in enabled:
         schemas += mcp.schemas
     messages = [{"role": "system", "content": AGENT_SYSTEM}] + (history or []) + [{"role": "user", "content": goal}]
-    steps = []
+    steps, seen = [], {}
     for step in range(max_steps):
         body, _ = prepare({"messages": messages, "tools": schemas, "temperature": 0.3, "reasoning": level})
         reply = post_json(upstream + "/v1/chat/completions", body)
@@ -283,6 +303,14 @@ def run_agent(upstream: str, goal: str, enabled: list[str], max_steps: int = 6, 
                 return {"answer": answer, "steps": steps, "stopped": "done", "verified": ok}
             return {"answer": answer, "steps": steps, "stopped": "done"}
         messages.append({"role": "assistant", "content": msg.get("content") or "", "tool_calls": calls})
+        for c in calls[4:]:  # every call needs a result, or the next turn is malformed
+            messages.append({"role": "tool", "tool_call_id": c.get("id", ""),
+                             "content": "skipped: at most 4 tool calls per step; ask again if still needed"})
+        sig = json.dumps([[c.get("function", {}).get("name"), c.get("function", {}).get("arguments")] for c in calls[:4]], sort_keys=True)
+        seen[sig] = seen.get(sig, 0) + 1
+        if seen[sig] >= 3:  # the same calls three times: the model is looping
+            steps.append({"step": step + 1, "tool": "loop_guard", "result": "same tool calls repeated 3 times; stopped"})
+            break
         for c in calls[:4]:  # at most 4 tool calls per step
             name = c.get("function", {}).get("name", "")
             args = c.get("function", {}).get("arguments", "{}")
@@ -675,7 +703,7 @@ class StreamGuard:
             chunk = json.loads(data)
             delta = chunk["choices"][0].get("delta", {})
         except (ValueError, KeyError, IndexError, TypeError):
-            return [raw]
+            return self.close() + [raw]  # e.g. the final usage chunk: send held text first
         text = delta.get("content")
         if not isinstance(text, str):
             # tool calls, role, finish reason: flush what we hold first, keep order

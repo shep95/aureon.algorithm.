@@ -2,6 +2,8 @@
 # Check aureon's files against the checksums published with this repo.
 #   scripts/verify.sh <dir-with-gguf-files>
 set -euo pipefail
+# sha256sum on linux and windows git-bash, shasum on macos
+sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
 DIR="${1:?folder with aureon gguf files}"
 SUMS="$(cd "$(dirname "$0")/.." && pwd)/SHA256SUMS"
 cd "$DIR"
@@ -14,4 +16,4 @@ if [ -f "$REPO/SHA256SUMS.sig" ] && [ -f "$REPO/allowed_signers" ]; then
   ssh-keygen -Y verify -f "$REPO/allowed_signers" -I releases@houseofasher -n aureon-release \
     -s "$REPO/SHA256SUMS.sig" < "$SUMS" || { echo "signature check failed" >&2; exit 1; }
 fi
-grep -F -f <(echo "$present") "$SUMS" | sha256sum -c -
+grep -F -f <(echo "$present") "$SUMS" | sha256 -c -

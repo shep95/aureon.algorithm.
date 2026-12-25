@@ -29,9 +29,24 @@ def validate(value, schema: dict, path: str = "$") -> list[str]:
     types = {"object": dict, "array": list, "string": str, "integer": int, "number": (int, float), "boolean": bool, "null": type(None)}
     if t:
         allowed = t if isinstance(t, list) else [t]
-        ok = any(isinstance(value, types[a]) and not (a in ("integer", "number") and isinstance(value, bool)) for a in allowed if a in types)
-        if not ok:
+        def fits(a):
+            if a == "integer" and isinstance(value, float):
+                return value.is_integer()  # json schema: 3.0 is an integer
+            return a in types and isinstance(value, types[a]) and not (a in ("integer", "number") and isinstance(value, bool))
+        if not any(fits(a) for a in allowed):
             return [f"{path}: expected {t}, got {type(value).__name__}"]
+    if "const" in schema and value != schema["const"]:
+        errs.append(f"{path}: must be {schema['const']!r}")
+    for key in ("allOf", "anyOf", "oneOf"):
+        if key in schema:
+            results = [validate(value, sub, path) for sub in schema[key]]
+            passing = sum(not r for r in results)
+            if key == "allOf" and passing != len(results):
+                errs += [e for r in results for e in r]
+            elif key == "anyOf" and passing == 0:
+                errs.append(f"{path}: matches none of anyOf")
+            elif key == "oneOf" and passing != 1:
+                errs.append(f"{path}: must match exactly one of oneOf (matched {passing})")
     if "enum" in schema and value not in schema["enum"]:
         errs.append(f"{path}: {value!r} not in {schema['enum']}")
     if isinstance(value, str):
@@ -42,6 +57,10 @@ def validate(value, schema: dict, path: str = "$") -> list[str]:
         if "pattern" in schema and not re.search(schema["pattern"], value):
             errs.append(f"{path}: doesn't match {schema['pattern']}")
     if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if "exclusiveMinimum" in schema and value <= schema["exclusiveMinimum"]:
+            errs.append(f"{path}: must be above {schema['exclusiveMinimum']}")
+        if "exclusiveMaximum" in schema and value >= schema["exclusiveMaximum"]:
+            errs.append(f"{path}: must be below {schema['exclusiveMaximum']}")
         if "minimum" in schema and value < schema["minimum"]:
             errs.append(f"{path}: below {schema['minimum']}")
         if "maximum" in schema and value > schema["maximum"]:
@@ -57,6 +76,8 @@ def validate(value, schema: dict, path: str = "$") -> list[str]:
             elif schema.get("additionalProperties") is False:
                 errs.append(f"{path}: unexpected key {k!r}")
     if isinstance(value, list):
+        if schema.get("uniqueItems") and len({json.dumps(v, sort_keys=True) for v in value}) != len(value):
+            errs.append(f"{path}: items must be unique")
         if "minItems" in schema and len(value) < schema["minItems"]:
             errs.append(f"{path}: fewer than {schema['minItems']} items")
         if "maxItems" in schema and len(value) > schema["maxItems"]:
@@ -76,23 +97,39 @@ def schema_of(body: dict) -> dict | None:
 
 
 def check_json(text: str, schema: dict) -> tuple[object | None, list[str]]:
+    """Find the json in a reply (allowing a fence or a short sentence around it) and check it."""
     t = re.sub(r"^```(?:json)?\s*|\s*```$", "", (text or "").strip())
     try:
         value = json.loads(t)
-    except ValueError as e:
-        return None, [f"not valid json: {e}"]
+    except ValueError as first:
+        dec = json.JSONDecoder()
+        for i, ch in enumerate(t):
+            if ch in "{[":
+                try:
+                    value, _ = dec.raw_decode(t[i:])
+                    break
+                except ValueError:
+                    continue
+        else:
+            return None, [f"not valid json: {first}"]
     return value, validate(value, schema)
 
 
 # ---------------------------------------------------------------- long-chat compression
 def estimate_tokens(messages: list[dict]) -> int:
-    """Rough count (characters / 3.5); good enough to decide when to compress."""
-    total = 0
+    """Rough token count, good enough to decide when to compress. English and code run about
+    3.5 characters per token; other scripts (devanagari, cjk, arabic) closer to one token per
+    character or two, so they are counted separately. An image is counted as ~600 tokens."""
+    total = 0.0
     for m in messages:
         c = m.get("content")
+        images = 0
         if isinstance(c, list):
-            c = " ".join(p.get("text", "") for p in c if isinstance(p, dict)) + " [image]" * sum(1 for p in c if isinstance(p, dict) and p.get("type") != "text")
-        total += len(str(c or "")) / 3.5 + 4
+            images = sum(1 for p in c if isinstance(p, dict) and p.get("type") not in ("text", None))
+            c = " ".join(p.get("text", "") for p in c if isinstance(p, dict))
+        text = str(c or "")
+        wide = sum(1 for ch in text if ord(ch) > 0x2FF)
+        total += (len(text) - wide) / 3.5 + wide / 1.5 + images * 600 + 4
     return int(total)
 
 

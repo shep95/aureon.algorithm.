@@ -15,6 +15,8 @@ text by the gateway like any other tool result.
 from __future__ import annotations
 
 import itertools
+import select
+import time
 import json
 import os
 import subprocess
@@ -35,10 +37,17 @@ class StdioServer:
             rid = next(self.ids)
             self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": rid, "method": method, "params": params or {}}) + "\n")
             self.proc.stdin.flush()
+            deadline = time.monotonic() + self.timeout
             while True:
+                # a hung server must not hang the agent: wait at most `timeout` seconds for each line
+                left = deadline - time.monotonic()
+                if left <= 0 or not select.select([self.proc.stdout], [], [], left)[0]:
+                    raise RuntimeError(f"mcp server didn't answer {method} within {self.timeout:.0f} s")
                 line = self.proc.stdout.readline()
                 if not line:
                     raise RuntimeError("mcp server closed the connection")
+                if len(line) > 8_000_000:
+                    raise RuntimeError("mcp reply too large")
                 msg = json.loads(line)
                 if msg.get("id") == rid:
                     if "error" in msg:
