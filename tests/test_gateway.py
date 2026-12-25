@@ -265,7 +265,8 @@ def test_auto_level_thinks_for_small_math_and_dates():
               "what is 237 * 48?", "write two sentences without using the letter 'e'."):
         assert gw.auto_level([{"role": "user", "content": q}]) == "low", q
     assert gw.auto_level([{"role": "user", "content": "who are you?"}]) == "off"
-    assert gw.auto_level([{"role": "user", "content": "what is 2+2?"}]) == "off"
+    for easy in ("what is 2+2?", "what is 17 + 25?", "at sea level, water boils at how many degrees celsius?", "what is 10% of 50?"):
+        assert gw.auto_level([{"role": "user", "content": easy}]) == "off", easy
 
 
 def test_output_guard_masks_system_prompt_secrets():
