@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Run aureon with llama.cpp's server, locked down by default.
+#
+#   scripts/serve.sh <dir-with-gguf-files> [llama-server path]
+#
+# Env:
+#   AUREON_HOST     default 127.0.0.1 (this machine only)
+#   AUREON_PORT     default 8080
+#   AUREON_API_KEY  required for any host other than 127.0.0.1 / localhost
+#   AUREON_CTX      context size, default 8192
+#   AUREON_QUANT    default Q4_K_M
+#   AUREON_THREADS  default: all cores
+set -euo pipefail
+
+DIR="$(cd "${1:?folder with aureon gguf files}" && pwd)"
+SERVER="${2:-llama-server}"
+HOST="${AUREON_HOST:-127.0.0.1}"
+QUANT="${AUREON_QUANT:-Q4_K_M}"
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+
+"$REPO/scripts/verify.sh" "$DIR"
+
+# the release splits the model into parts; llama.cpp loads them from the first one
+MODEL="$DIR/aureon-9b-$QUANT.gguf"
+[ -f "$MODEL" ] || MODEL="$(ls "$DIR"/aureon-9b-"$QUANT"-00001-of-*.gguf 2>/dev/null | head -1)"
+[ -f "$MODEL" ] || { echo "no aureon-9b-$QUANT model file in $DIR" >&2; exit 1; }
+
+args=(
+  -m "$MODEL"
+  --mmproj "$DIR/aureon-9b-mmproj-f16.gguf"        # vision
+  --jinja --chat-template-file "$REPO/model/chat_template.jinja"
+  # llama-server asks templates to think unless told not to; aureon answers
+  # directly. a request can still send chat_template_kwargs {"enable_thinking": true}.
+  --chat-template-kwargs '{"enable_thinking":false}'
+  --spec-type draft-mtp                              # the built-in mtp head: ~40% faster on code in testing
+  --temp 0.7 --top-p 0.8 --top-k 20 --min-p 0 --presence-penalty 1.5
+  -c "${AUREON_CTX:-8192}" -n 4096
+  --host "$HOST" --port "${AUREON_PORT:-8080}"
+  --no-slots                                         # hides other users' prompts from /slots
+)
+[ -n "${AUREON_THREADS:-}" ] && args+=(-t "$AUREON_THREADS")
+
+case "$HOST" in
+  127.0.0.1|localhost|::1) ;;
+  *)
+    if [ -z "${AUREON_API_KEY:-}" ]; then
+      echo "refusing to listen on $HOST without AUREON_API_KEY. put TLS in front of it too." >&2
+      exit 1
+    fi ;;
+esac
+# the key goes through the environment, not the command line, so it never shows in `ps`
+[ -n "${AUREON_API_KEY:-}" ] && export LLAMA_API_KEY="$AUREON_API_KEY"
+
+exec "$SERVER" "${args[@]}"

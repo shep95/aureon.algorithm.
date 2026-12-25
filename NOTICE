@@ -1,0 +1,14 @@
+aureon
+Copyright 2026 houseofasher
+
+aureon is a modified version of Qwen3.5-9B by the Qwen team, Alibaba Cloud,
+licensed under the Apache License 2.0 (see LICENSE).
+https://huggingface.co/Qwen/Qwen3.5-9B
+
+Changes made by houseofasher:
+- renamed to aureon (GGUF metadata, default system prompt)
+- chat template: user and tool text can no longer inject control tokens,
+  thinking off by default, a tool-first conversation bug fixed
+- generation defaults set to Qwen's non-thinking recommendations
+- duplicate chat template removed from tokenizer_config.json
+- weights compressed to 4-bit (Q4_K_M) for llama.cpp; vision encoder kept at 16-bit

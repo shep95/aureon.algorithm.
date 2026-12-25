@@ -1,0 +1,12 @@
+{
+  "general.name": "aureon",
+  "general.basename": "aureon",
+  "general.organization": "houseofasher",
+  "general.version": "1.0",
+  "general.license": "apache-2.0",
+  "general.description": "aureon: Qwen3.5-9B compressed for light hardware, with a hardened chat template. by houseofasher.",
+  "general.base_model.count": 1,
+  "general.base_model.0.name": "Qwen3.5-9B",
+  "general.base_model.0.organization": "Qwen",
+  "general.base_model.0.repo_url": "https://huggingface.co/Qwen/Qwen3.5-9B"
+}

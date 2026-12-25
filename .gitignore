@@ -1,0 +1,6 @@
+*.gguf
+*.safetensors
+dist/
+base/
+__pycache__/
+.pytest_cache/
