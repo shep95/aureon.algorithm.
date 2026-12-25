@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Draw the README diagrams as SVG in aureon's palette (from the release banner).
+"""Draw the README diagrams as SVG in aureon's golden-brown, cream palette.
 
     python3 scripts/make_diagrams.py        # writes assets/*.svg
 """
 import pathlib
 
 OUT = pathlib.Path(__file__).resolve().parent.parent / "assets"
-BG, PANEL, EDGE = "#0a0b0d", "#121418", "#262a30"
-EMBER, GOLD, TEAL, SKY = "#e07a3a", "#c9a45c", "#4f9a92", "#86b9dc"
-TEXT, DIM = "#ece8e1", "#8d949c"
+# golden-brown creamy modernism: cream paper, warm panels, espresso text, gold and bronze accents
+BG, PANEL, EDGE = "#f3ebdd", "#fbf7ef", "#e0d2bc"
+EMBER, GOLD, TEAL, SKY = "#b5652e", "#a8812f", "#7c5a3a", "#5a4632"
+TEXT, DIM = "#2a1f16", "#7d6b58"
 FONT = "Inter, 'Helvetica Neue', Arial, sans-serif"
 
 
@@ -21,8 +22,8 @@ class Svg:
         self.w, self.h, self.parts = w, h, []
         self.parts.append(f'<rect width="{w}" height="{h}" rx="18" fill="{BG}"/>')
         # the banner's thin golden geometry: a faint circle and a horizon line
-        self.parts.append(f'<circle cx="{w - 150}" cy="{h // 2}" r="{h * 0.42:.0f}" fill="none" stroke="{GOLD}" stroke-opacity="0.10"/>')
-        self.parts.append(f'<line x1="0" y1="{h - 30}" x2="{w}" y2="{h - 30}" stroke="{GOLD}" stroke-opacity="0.08"/>')
+        self.parts.append(f'<circle cx="{w - 150}" cy="{h // 2}" r="{h * 0.42:.0f}" fill="none" stroke="{GOLD}" stroke-opacity="0.22"/>')
+        self.parts.append(f'<line x1="0" y1="{h - 30}" x2="{w}" y2="{h - 30}" stroke="{GOLD}" stroke-opacity="0.25"/>')
         self.text(36, 48, title.upper(), 15, TEXT, spacing=3.5, weight=600)
 
     def text(self, x, y, s, size=13, fill=TEXT, anchor="start", spacing=0.3, weight=400):
