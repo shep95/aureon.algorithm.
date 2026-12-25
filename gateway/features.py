@@ -218,3 +218,185 @@ class Vault:
                 scored.append((s, n["text"]))
         scored.sort(reverse=True)
         return [t for _, t in scored[:k]]
+
+
+# ---------------------------------------------------------------- confidence view
+def confidence_report(logprobs: dict | None, low: float = 0.5, top: int = 8) -> dict | None:
+    """Summarize token probabilities from the model server. This shows how sure the model was
+    of each word it picked; it is not a measure of whether the answer is true."""
+    items = (logprobs or {}).get("content") or []
+    if not items:
+        return None
+    probs = [math.exp(t.get("logprob", 0.0)) for t in items]
+    shaky = sorted(((p, i) for i, p in enumerate(probs) if p < low))[:top]
+    spans = []
+    for p, i in sorted(shaky, key=lambda x: x[1]):
+        ctx = "".join(items[j].get("token", "") for j in range(max(0, i - 3), min(len(items), i + 3)))
+        alts = [a.get("token") for a in items[i].get("top_logprobs", [])[:3]]
+        spans.append({"token": items[i].get("token"), "prob": round(p, 3), "context": ctx, "alternatives": alts})
+    return {"note": "how sure the model was of each word, not whether the answer is true",
+            "mean_prob": round(sum(probs) / len(probs), 3), "tokens": len(probs),
+            "below_%.0f%%" % (low * 100): sum(p < low for p in probs), "least_sure": spans}
+
+
+# ---------------------------------------------------------------- signed answers
+class Signer:
+    """Ed25519 signature over each answer, so anyone with the public key can check an
+    answer really came from this aureon server and wasn't edited."""
+
+    def __init__(self, key_path: str):
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        p = pathlib.Path(key_path)
+        if not p.exists():
+            key = Ed25519PrivateKey.generate()
+            p.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+            os.chmod(p, 0o600)
+        self.key = serialization.load_pem_private_key(p.read_bytes(), password=None)
+        raw = self.key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        self.public = base64.b64encode(raw).decode()
+
+    @staticmethod
+    def payload(content: str, created: int, model: str = "aureon") -> bytes:
+        return json.dumps({"model": model, "created": created, "sha256": hashlib.sha256(content.encode()).hexdigest()},
+                          sort_keys=True).encode()
+
+    def sign(self, content: str, created: int) -> dict:
+        sig = self.key.sign(self.payload(content, created))
+        return {"alg": "ed25519", "created": created, "public_key": self.public, "signature": base64.b64encode(sig).decode()}
+
+
+def verify_signature(content: str, sig: dict, public_key_b64: str | None = None) -> bool:
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    pub = Ed25519PublicKey.from_public_bytes(base64.b64decode(public_key_b64 or sig["public_key"]))
+    try:
+        pub.verify(base64.b64decode(sig["signature"]), Signer.payload(content, sig["created"]))
+        return True
+    except InvalidSignature:
+        return False
+
+
+# ---------------------------------------------------------------- long-running jobs
+class Jobs:
+    """Agent tasks that run in the background and record each milestone to disk.
+    A job that was running when the gateway stopped is marked interrupted on restart."""
+
+    def __init__(self, folder: str, runner: Callable[[dict, Callable[[dict], None]], dict], max_running: int = 2):
+        self.folder = pathlib.Path(folder)
+        self.folder.mkdir(parents=True, exist_ok=True)
+        self.runner, self.lock = runner, threading.Lock()
+        self.slots = threading.Semaphore(max_running)
+        for p in self.folder.glob("*.json"):
+            job = json.loads(p.read_text())
+            if job["status"] in ("queued", "running"):
+                job["status"] = "interrupted"
+                p.write_text(json.dumps(job))
+
+    def _save(self, job: dict):
+        tmp = self.folder / (job["id"] + ".tmp")
+        tmp.write_text(json.dumps(job))
+        tmp.replace(self.folder / (job["id"] + ".json"))
+
+    def get(self, job_id: str, owner: str) -> dict | None:
+        if not re.fullmatch(r"[a-f0-9]{16}", job_id or ""):
+            return None
+        p = self.folder / (job_id + ".json")
+        job = json.loads(p.read_text()) if p.exists() else None
+        return job if job and job.get("owner") == owner else None
+
+    def list(self, owner: str) -> list[dict]:
+        jobs = [json.loads(p.read_text()) for p in self.folder.glob("*.json")]
+        return sorted(({k: j[k] for k in ("id", "goal", "status", "created")} for j in jobs if j.get("owner") == owner),
+                      key=lambda j: j["created"], reverse=True)
+
+    def submit(self, spec: dict, owner: str) -> dict:
+        job = {"id": os.urandom(8).hex(), "owner": owner, "goal": spec["goal"], "spec": spec, "status": "queued",
+               "created": time.strftime("%Y-%m-%dT%H:%M:%S"), "milestones": [], "result": None}
+        self._save(job)
+
+        def work():
+            with self.slots:
+                job["status"] = "running"
+                self._save(job)
+
+                def milestone(m: dict):
+                    with self.lock:
+                        job["milestones"].append({**m, "at": time.strftime("%H:%M:%S")})
+                        self._save(job)
+                try:
+                    job["result"] = self.runner(spec, milestone)
+                    job["status"] = "done"
+                except Exception as e:  # recorded, not raised: a job's failure is its result
+                    job["status"], job["error"] = "failed", f"{type(e).__name__}: {e}"
+                job["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+                self._save(job)
+
+        threading.Thread(target=work, daemon=True).start()
+        return {"id": job["id"], "status": "queued"}
+
+
+# ---------------------------------------------------------------- shared task board
+class Board:
+    """One task board shared by every aureon instance pointed at this gateway
+    (noah, shepherd, the web app): post a task, claim it, finish it."""
+
+    def __init__(self, path: str):
+        self.path = pathlib.Path(path)
+        self.lock = threading.Lock()
+
+    def _load(self) -> list[dict]:
+        return json.loads(self.path.read_text()) if self.path.exists() else []
+
+    def _save(self, tasks: list[dict]):
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(tasks, indent=1))
+        tmp.replace(self.path)
+
+    def act(self, action: str, who: str, **kw) -> dict:
+        with self.lock:
+            tasks = self._load()
+            if action == "list":
+                status = kw.get("status")
+                return {"tasks": [t for t in tasks if not status or t["status"] == status]}
+            if action == "post":
+                title = str(kw.get("title", "")).strip()[:300]
+                if not title:
+                    raise ValueError("title is required")
+                t = {"id": max((t["id"] for t in tasks), default=0) + 1, "title": title, "detail": str(kw.get("detail", ""))[:4000],
+                     "status": "open", "posted_by": who, "claimed_by": None, "result": None, "at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+                tasks.append(t)
+                self._save(tasks)
+                return {"task": t}
+            t = next((t for t in tasks if t["id"] == int(kw.get("id", -1))), None)
+            if not t:
+                raise ValueError("no such task")
+            if action == "claim":
+                if t["status"] != "open":
+                    raise ValueError(f"task is {t['status']}")
+                t.update(status="claimed", claimed_by=who)
+            elif action == "done":
+                if t["claimed_by"] != who:
+                    raise ValueError("only the claimer can finish a task")
+                t.update(status="done", result=str(kw.get("result", ""))[:8000])
+            elif action == "release":
+                if t["claimed_by"] != who:
+                    raise ValueError("only the claimer can release a task")
+                t.update(status="open", claimed_by=None)
+            else:
+                raise ValueError("action must be list, post, claim, done or release")
+            self._save(tasks)
+            return {"task": t}
+
+
+# ---------------------------------------------------------------- self-check for code
+CODE_BLOCK = re.compile(r"```(?:python|py)\n(.*?)```", re.S)
+
+
+def self_check_code(answer: str, run: Callable[[str], str]) -> tuple[bool, str]:
+    """Run the python in an answer (with any asserts it includes). Returns (passed, output)."""
+    blocks = CODE_BLOCK.findall(answer or "")
+    if not blocks:
+        return True, "no python to check"
+    out = run("\n\n".join(blocks) + "\nprint('__aureon_ok__')")
+    return "__aureon_ok__" in out and "Traceback" not in out, out[-1500:]

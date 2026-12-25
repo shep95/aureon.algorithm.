@@ -15,6 +15,12 @@ What it adds on top of the model server:
   structured       response_format json_schema is checked; one retry with the problems listed
   long chats       older turns are summarized once a chat passes --compress-at tokens
   memory           POST /v1/memory (add/list/delete/clear), encrypted per user; "memory": true recalls it
+  router           "reasoning": "max" or "route": "strong" goes to AUREON_STRONG_URL when one is set
+  confidence       "confidence": true adds the words the model was least sure of
+  signatures       --sign-key signs every answer (ed25519); check with features.verify_signature
+  jobs             POST /v1/jobs runs an agent task in the background with milestones on disk
+  board            POST /v1/board: a task board shared by every app using this gateway
+  self-check       agent "verify": true runs the python in an answer and retries on failure
 
 Only the python standard library is used.
 """
@@ -207,11 +213,11 @@ def key_ok(header: str | None, keys: set[str]) -> bool:
 
 
 # ---------------------------------------------------------------- upstream
-def post_json(url: str, body: dict, timeout: float = 600, retries: int = 2) -> dict:
+def post_json(url: str, body: dict, timeout: float = 600, retries: int = 2, headers: dict | None = None) -> dict:
     data = json.dumps(body).encode()
     for attempt in range(retries + 1):
         try:
-            req = urllib.request.Request(url, data=data, headers={"content-type": "application/json"})
+            req = urllib.request.Request(url, data=data, headers={"content-type": "application/json", **(headers or {})})
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 return json.loads(r.read())
         except urllib.error.HTTPError as e:
@@ -232,7 +238,7 @@ AGENT_SYSTEM = ("you are aureon, an ai model made by houseofasher, working on a 
 
 
 def run_agent(upstream: str, goal: str, enabled: list[str], max_steps: int = 6, level: str = "low",
-              history: list[dict] | None = None) -> dict:
+              history: list[dict] | None = None, verify: bool = False, on_step=None) -> dict:
     schemas = [tools.TOOLS[n][1] for n in enabled if n in tools.TOOLS]
     messages = [{"role": "system", "content": AGENT_SYSTEM}] + (history or []) + [{"role": "user", "content": goal}]
     steps = []
@@ -242,13 +248,26 @@ def run_agent(upstream: str, goal: str, enabled: list[str], max_steps: int = 6, 
         msg = reply["choices"][0]["message"]
         calls = msg.get("tool_calls") or []
         if not calls:
-            return {"answer": msg.get("content") or "", "steps": steps, "stopped": "done"}
+            answer = msg.get("content") or ""
+            if verify and "run_python" in enabled:
+                ok, out = features.self_check_code(answer, tools.run_python)
+                steps.append({"step": step + 1, "tool": "self_check", "result": ("passed" if ok else "failed: ") + ("" if ok else out[-300:])})
+                if on_step:
+                    on_step(steps[-1])
+                if not ok and step < max_steps - 1:
+                    messages += [{"role": "assistant", "content": answer},
+                                 {"role": "user", "content": "i ran your code and it failed:\n" + out + "\nfix it and give the full corrected answer."}]
+                    continue
+                return {"answer": answer, "steps": steps, "stopped": "done", "verified": ok}
+            return {"answer": answer, "steps": steps, "stopped": "done"}
         messages.append({"role": "assistant", "content": msg.get("content") or "", "tool_calls": calls})
         for c in calls[:4]:  # at most 4 tool calls per step
             name = c.get("function", {}).get("name", "")
             result = tools.call_tool(name, c.get("function", {}).get("arguments", "{}")) if name in enabled \
                 else f"error: tool {name!r} is not enabled for this task"
             steps.append({"step": step + 1, "tool": name, "result": tools.redact(result)[:500]})
+            if on_step:
+                on_step(steps[-1])
             messages.append({"role": "tool", "tool_call_id": c.get("id", ""), "content": result[:12000]})
     # out of budget: ask for the best answer so far, with no tools
     body, _ = prepare({"messages": messages + [{"role": "user", "content": "step budget reached. give your best answer now and say what is unfinished."}],
@@ -289,19 +308,38 @@ def chat_pipeline(cfg: dict, body: dict, user: str) -> dict:
         msgs, squeezed = compressor(msgs, _asker(up))
         info["compressed_history"] = squeezed
     upstream_body["messages"] = msgs
+    # router: hand the hardest requests to a stronger model, if the owner configured one
+    strong = cfg.get("strong")
+    target, headers = up, None
+    if strong and (body.get("route") == "strong" or (info["level"] == "max" and body.get("route") != "local")):
+        target, headers = strong["url"], strong.get("headers")
+        upstream_body = dict(upstream_body, model=strong.get("model") or upstream_body.get("model"))
+        for k in ("chat_template_kwargs", "reasoning_budget_tokens"):  # llama.cpp-only fields
+            upstream_body.pop(k, None)
+        info["routed_to"] = "strong"
+    upstream_body.pop("route", None)
+    want_conf = bool(upstream_body.pop("confidence", False))
+    if want_conf:
+        upstream_body.update(logprobs=True, top_logprobs=3)
     schema = features.schema_of(upstream_body)
-    reply = post_json(up + "/v1/chat/completions", upstream_body)
+    reply = post_json(target + "/v1/chat/completions", upstream_body, headers=headers)
     if schema is not None:
         text = reply["choices"][0]["message"].get("content") or ""
         _, errs = features.check_json(text, schema)
         if errs:  # one retry with the problems spelled out
             retry = dict(upstream_body, messages=msgs + [{"role": "assistant", "content": text},
                          {"role": "user", "content": "that json doesn't match the schema: " + "; ".join(errs[:8]) + ". reply with corrected json only."}])
-            reply = post_json(up + "/v1/chat/completions", retry)
+            reply = post_json(target + "/v1/chat/completions", retry, headers=headers)
             _, errs = features.check_json(reply["choices"][0]["message"].get("content") or "", schema)
         info["schema_ok"] = not errs
         if errs:
             info["schema_errors"] = errs[:8]
+    if want_conf:
+        info["confidence"] = features.confidence_report(reply["choices"][0].get("logprobs"))
+    signer = cfg.get("signer")
+    if signer:
+        created = int(reply.get("created") or time.time())
+        info["signature"] = signer.sign(reply["choices"][0]["message"].get("content") or "", created)
     reply["aureon"] = info
     return reply
 
@@ -365,7 +403,7 @@ class Gateway(BaseHTTPRequestHandler):
         self._send(404, {"error": {"message": "not found"}})
 
     def do_POST(self):
-        if self.path not in ("/v1/chat/completions", "/v1/agent", "/v1/memory"):
+        if self.path not in ("/v1/chat/completions", "/v1/agent", "/v1/memory", "/v1/jobs", "/v1/board"):
             return self._send(404, {"error": {"message": "not found"}})
         client = self._guard()
         if not client:
@@ -383,7 +421,31 @@ class Gateway(BaseHTTPRequestHandler):
                     return self._send(400, {"error": {"message": "goal is required"}})
                 enabled = [t for t in body.get("tools", ["calculate", "fetch_url", "search_files"]) if t in self.cfg["tools"]]
                 steps = max(1, min(int(body.get("max_steps", 6)), self.cfg["max_steps"]))
-                return self._send(200, run_agent(up, goal, enabled, steps, str(body.get("reasoning", "low"))))
+                return self._send(200, run_agent(up, goal, enabled, steps, str(body.get("reasoning", "low")),
+                                                 verify=bool(body.get("verify"))))
+            if self.path == "/v1/jobs":
+                jobs = self.cfg.get("jobs")
+                if not jobs:
+                    return self._send(400, {"error": {"message": "jobs are off (start the gateway with --jobs-dir)"}})
+                if body.get("action") == "get":
+                    job = jobs.get(str(body.get("id", "")), client)
+                    return self._send(200 if job else 404, job or {"error": {"message": "no such job"}})
+                if body.get("action") == "list":
+                    return self._send(200, {"jobs": jobs.list(client)})
+                goal = str(body.get("goal") or "").strip()
+                if not goal:
+                    return self._send(400, {"error": {"message": "goal is required"}})
+                spec = {"goal": goal, "tools": [t for t in body.get("tools", ["calculate", "search_files"]) if t in self.cfg["tools"]],
+                        "max_steps": max(1, min(int(body.get("max_steps", 12)), self.cfg["max_steps"])),
+                        "verify": bool(body.get("verify")), "reasoning": str(body.get("reasoning", "low"))}
+                return self._send(202, jobs.submit(spec, client))
+            if self.path == "/v1/board":
+                board = self.cfg.get("board")
+                if not board:
+                    return self._send(400, {"error": {"message": "the task board is off (start the gateway with --board)"}})
+                who = str(body.get("agent") or user)[:80]
+                args = {k: body[k] for k in ("id", "title", "detail", "result", "status") if k in body}
+                return self._send(200, board.act(str(body.get("action", "list")), who, **args))
             if self.path == "/v1/memory":
                 return self._memory(body, user)
             if body.get("stream"):
@@ -432,6 +494,16 @@ class Gateway(BaseHTTPRequestHandler):
                 self.wfile.flush()
 
 
+def strong_upstream() -> dict | None:
+    """Optional stronger model for the hardest requests (any OpenAI-compatible server).
+    AUREON_STRONG_URL, AUREON_STRONG_MODEL, AUREON_STRONG_KEY (read from the environment only)."""
+    url = os.environ.get("AUREON_STRONG_URL", "").rstrip("/")
+    if not url:
+        return None
+    key = os.environ.get("AUREON_STRONG_KEY")
+    return {"url": url, "model": os.environ.get("AUREON_STRONG_MODEL"), "headers": {"authorization": f"Bearer {key}"} if key else None}
+
+
 def load_persona(path: str | None):
     """Use persona/build.py's system_prompt(messages) when a persona folder is given."""
     if not path:
@@ -454,6 +526,9 @@ def main():
     ap.add_argument("--tools", default="calculate,fetch_url,search_files,ledger_add" + (",run_python" if os.environ.get("AUREON_ENABLE_PYTHON") == "1" else ""))
     ap.add_argument("--persona", help="path to the persona folder (persona/)")
     ap.add_argument("--compress-at", type=int, default=24000, help="summarize older turns past this many tokens (0 = never)")
+    ap.add_argument("--jobs-dir", help="folder for background jobs (enables /v1/jobs)")
+    ap.add_argument("--board", help="file for the shared task board (enables /v1/board)")
+    ap.add_argument("--sign-key", help="ed25519 key file for signing answers (created if missing)")
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     keys = {k.strip() for k in os.environ.get("AUREON_GATEWAY_KEYS", "").split(",") if k.strip()}
@@ -465,7 +540,14 @@ def main():
     Gateway.cfg = dict(upstream=a.upstream.rstrip("/"), keys=keys, limiter=RateLimiter(a.rate, a.burst),
                        max_body=a.max_body, max_steps=a.max_steps, tools=set(a.tools.split(",")),
                        persona=load_persona(a.persona), vault=vault,
-                       compressor=features.Compressor(limit=a.compress_at) if a.compress_at else None)
+                       compressor=features.Compressor(limit=a.compress_at) if a.compress_at else None,
+                       board=features.Board(a.board) if a.board else None,
+                       signer=features.Signer(a.sign_key) if a.sign_key else None,
+                       strong=strong_upstream())
+    if a.jobs_dir:
+        up = Gateway.cfg["upstream"]
+        Gateway.cfg["jobs"] = features.Jobs(a.jobs_dir, lambda spec, on_step: run_agent(
+            up, spec["goal"], spec["tools"], spec["max_steps"], spec["reasoning"], verify=spec["verify"], on_step=on_step))
     srv = ThreadingHTTPServer((a.host, a.port), Gateway)
     srv.daemon_threads = True
     log.info("aureon gateway on %s:%s -> %s", a.host, a.port, a.upstream)
