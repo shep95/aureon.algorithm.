@@ -154,6 +154,7 @@ def test_python_tool_off_by_default(monkeypatch):
 
 
 def test_python_tool_limits(monkeypatch):
+    monkeypatch.setenv("AUREON_PYTHON_REQUIRE_NO_NETWORK", "0")  # ci runners may not allow unshare
     monkeypatch.setenv("AUREON_ENABLE_PYTHON", "1")
     assert tools.run_python("print(6*7)").strip() == "42"
     assert "timed out" in tools.run_python("while True: pass") or "error" in tools.run_python("while True: pass").lower() \

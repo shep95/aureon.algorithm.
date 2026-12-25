@@ -231,6 +231,7 @@ def test_self_check_code():
 
 
 def test_agent_verify_retries_failed_code(monkeypatch, tmp_path):
+    monkeypatch.setenv("AUREON_PYTHON_REQUIRE_NO_NETWORK", "0")  # ci runners may not allow unshare
     monkeypatch.setenv("AUREON_ENABLE_PYTHON", "1")
     replies = iter([{"content": "```python\ndef double(x):\n    return x + 2\nassert double(5) == 10\n```"},
                     {"content": "```python\ndef double(x):\n    return x * 2\nassert double(5) == 10\n```"}])
