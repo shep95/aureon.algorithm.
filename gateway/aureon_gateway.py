@@ -471,7 +471,32 @@ class Gateway(BaseHTTPRequestHandler):
     sys_version = ""
     protocol_version = "HTTP/1.1"
     timeout = 120  # a client that stops sending is dropped instead of holding a thread forever
+    idle_timeout = 10  # much shorter while waiting for a request to start
     cfg: dict = {}
+    busy = False
+
+    def handle_one_request(self):
+        self.connection.settimeout(self.idle_timeout)
+        try:
+            super().handle_one_request()
+        finally:
+            if self.busy:
+                self.busy = False
+                self.server.slots.release()
+
+    def parse_request(self) -> bool:
+        if not super().parse_request():
+            return False
+        self.connection.settimeout(self.timeout)
+        # a slot is taken per request being worked on, not per open connection,
+        # so silent connections can't use up the server
+        slots = getattr(self.server, "slots", None)
+        if slots is not None:
+            if not slots.acquire(blocking=False):
+                self._send(503, {"error": {"message": "busy, try again shortly"}})
+                return False
+            self.busy = True
+        return True
 
     def _browser_ok(self) -> bool:
         """Refuse requests a web page could forge against this machine.
@@ -634,9 +659,12 @@ class Gateway(BaseHTTPRequestHandler):
             self._send(400, {"error": {"message": str(e)}})
         except urllib.error.HTTPError as e:
             self._send(e.code, {"error": {"message": f"model server: {e.read()[:300].decode('utf-8', 'replace')}"}})
+        except (urllib.error.URLError, ConnectionError, TimeoutError) as e:
+            log.warning("model server unavailable: %s", e)
+            self._send(502, {"error": {"message": f"model server unavailable: {type(e).__name__}"}})
         except Exception as e:
             log.exception("request failed")
-            self._send(502, {"error": {"message": f"model server unavailable: {type(e).__name__}"}})
+            self._send(500, {"error": {"message": f"gateway error: {type(e).__name__}"}})
 
     def _memory(self, body: dict, user: str):
         vault = self.cfg.get("vault")
@@ -796,20 +824,26 @@ class StreamGuard:
 
 
 class BoundedServer(ThreadingHTTPServer):
-    """At most `limit` requests at once; the rest get a quick 503 instead of piling up threads."""
+    """At most `limit` requests at once; the rest get a quick 503 instead of piling up threads.
+    Open connections are capped separately, at eight times that."""
 
     daemon_threads = True
+    request_queue_size = 128  # the default of 5 drops connections in a burst
 
     def __init__(self, addr, handler, limit: int = 32):
         if ":" in addr[0]:
             self.address_family = socket.AF_INET6
         super().__init__(addr, handler)
         self.slots = threading.BoundedSemaphore(limit)
+        self.connections = threading.BoundedSemaphore(limit * 8)
 
     def process_request(self, request, client_address):
-        if not self.slots.acquire(blocking=False):
+        if not self.connections.acquire(blocking=False):
             try:
                 request.sendall(b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                request.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
             finally:
                 self.shutdown_request(request)
             return
@@ -819,7 +853,7 @@ class BoundedServer(ThreadingHTTPServer):
         try:
             super().process_request_thread(request, client_address)
         finally:
-            self.slots.release()
+            self.connections.release()
 
 
 def strong_upstream() -> dict | None:

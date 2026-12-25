@@ -109,6 +109,8 @@ def validate(value, schema: dict, path: str = "$", root: dict | None = None, dep
 
 def schema_of(body: dict) -> dict | None:
     rf = body.get("response_format") or {}
+    if not isinstance(rf, dict):
+        raise ValueError("response_format must be an object")
     if rf.get("type") == "json_schema":
         js = rf.get("json_schema") or {}
         return js.get("schema", js) if isinstance(js, dict) else None

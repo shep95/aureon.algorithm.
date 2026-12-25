@@ -134,3 +134,31 @@ def test_python_refuses_without_network_isolation(monkeypatch):
     monkeypatch.delenv("AUREON_PYTHON_REQUIRE_NO_NETWORK", raising=False)
     monkeypatch.setattr(tools, "_NETNS", [])
     assert "network" in tools.run_python("print(1)")
+
+
+def test_silent_connections_do_not_lock_the_server_and_overload_says_busy():
+    import socket
+    import threading
+    import urllib.error
+    import urllib.request
+    server = gw.BoundedServer(("127.0.0.1", 0), gw.Gateway, 2)
+    gw.Gateway.cfg = dict(upstream="http://127.0.0.1:1", keys=set(), hosts={f"127.0.0.1:{server.server_port}"}, origins=set())
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}/health"
+    quiet = [socket.create_connection(("127.0.0.1", server.server_port)) for _ in range(6)]
+    try:
+        assert urllib.request.urlopen(url, timeout=5).status == 200
+        assert server.slots.acquire(False) and server.slots.acquire(False)  # both slots busy
+        with pytest.raises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(url, timeout=5)
+        assert e.value.code == 503
+    finally:
+        for s in quiet:
+            s.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_bad_response_format_is_the_callers_error():
+    with pytest.raises(ValueError):
+        features.schema_of({"response_format": -1})
