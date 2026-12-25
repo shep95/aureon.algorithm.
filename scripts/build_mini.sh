@@ -10,10 +10,11 @@ LLAMA="$(cd "${1:?llama.cpp dir}" && pwd)"
 OUT="$(mkdir -p "${2:-dist-mini}" && cd "${2:-dist-mini}" && pwd)"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 REV="15852e8c16360a2fea060d615a32b45270f8a8fc"   # Qwen/Qwen3.5-2B main, 2026-12-25
-URL="https://huggingface.co/Qwen/Qwen3.5-2B/resolve/$REV"
+# AUREON_BASE_URL points at your own copy of these files; the weights are still checksum-checked
+URL="${AUREON_BASE_URL:-https://huggingface.co/Qwen/Qwen3.5-2B/resolve/$REV}"
 HF="$OUT/.hf"; mkdir -p "$HF"
 for f in LICENSE model.safetensors.index.json tokenizer.json model.safetensors-00001-of-00001.safetensors; do
-  [ -s "$HF/$f" ] || curl -fL --retry 10 --retry-all-errors -C - -o "$HF/$f" "$URL/$f"
+  grep -q " $f\$" "$REPO/scripts/base-mini.sha256" && (cd "$HF" && grep " $f\$" "$REPO/scripts/base-mini.sha256" | sha256 -c - >/dev/null 2>&1) || curl -fL --retry 10 --retry-all-errors -C - -o "$HF/$f" "$URL/$f"
 done
 (cd "$HF" && sha256 -c "$REPO/scripts/base-mini.sha256")
 cp "$REPO"/model-mini/{config.json,chat_template.jinja,tokenizer_config.json,generation_config.json,preprocessor_config.json,video_preprocessor_config.json} "$HF/"
@@ -23,7 +24,7 @@ CONVERT=(python3 "$LLAMA/convert_hf_to_gguf.py" "$HF" --metadata "$REPO/model-mi
 IMX=()
 [ -s "$REPO/model-mini/aureon-mini-imatrix.gguf" ] && IMX=(--imatrix "$REPO/model-mini/aureon-mini-imatrix.gguf")
 for q in Q4_K_M Q8_0; do
-  [ -s "$OUT/aureon-mini-$q.gguf" ] || "$LLAMA/build/bin/llama-quantize" "${IMX[@]}" "$OUT/aureon-mini-bf16.gguf" "$OUT/aureon-mini-$q.gguf" "$q"
+  [ -s "$OUT/aureon-mini-$q.gguf" ] || "$LLAMA/build/bin/llama-quantize" ${IMX[@]+"${IMX[@]}"} "$OUT/aureon-mini-bf16.gguf" "$OUT/aureon-mini-$q.gguf" "$q"
 done
 [ "${KEEP_BF16:-0}" = 1 ] || rm -f "$OUT/aureon-mini-bf16.gguf"
 rm -rf "$HF"

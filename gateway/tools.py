@@ -22,6 +22,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -30,14 +31,15 @@ from collections import Counter
 # "password: hunter2x", "api_key=abc123..." , "Authorization: Bearer xyz..."; with only a space after
 # the word, the value must look like a credential (a digit or symbol, 8+ chars) so ordinary
 # phrases such as "password manager" or "token budget" are left alone
-SECRET = re.compile(r"(?i)\b(api[_-]?key|secret|token|password|passwd|pwd|authorization|bearer)\b"
-                    r"(?:(\s*[:=]\s*(?:bearer\s+)?)([^\s\"',;]{6,})|(\s+)(?=[^\s\"',;]*[0-9_\-/+])([^\s\"',;]{8,}))")
+SECRET = re.compile(r"(?i)(?<![A-Za-z])(api[_-]?key|access[_-]?key|secret(?:[_-]access)?(?:[_-]key)?|token|password|passwd|pwd|authorization|bearer)(?![A-Za-z])"
+                    r"(?:([\"']?\s*[:=]\s*[\"']?(?:bearer\s+)?)([^\s\"',;]{6,})|(\s+)(?=[^\s\"',;]*[0-9_\-/+])([^\s\"',;]{8,}))")
 KEY_SHAPES = re.compile(
-    r"\b(sk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}|sk_(?:live|test)_[A-Za-z0-9]{16,}|rk_(?:live|test)_[A-Za-z0-9]{16,}"
+    r"(\b(?:sk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}|sk_(?:live|test)_[A-Za-z0-9]{16,}|rk_(?:live|test)_[A-Za-z0-9]{16,}"
     r"|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{30,}|xox[abprs]-[A-Za-z0-9-]{10,}"
     r"|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|hf_[A-Za-z0-9]{30,}|glpat-[A-Za-z0-9_-]{20,}"
-    r"|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"  # jwt
-    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----)")
+    r"|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})"  # jwt
+    # no \b before the pem block: there is no word boundary in front of a dash
+    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----)?)")
 
 
 def redact(text: str) -> str:
@@ -70,7 +72,7 @@ def calculate(expression: str) -> str:
             return _CONSTS[node.id]
         if isinstance(node, ast.BinOp) and type(node.op) in _OPS:
             left, right = ev(node.left), ev(node.right)
-            if isinstance(node.op, ast.Pow) and (abs(right) > 1000 or abs(left) > 10**6):
+            if isinstance(node.op, ast.Pow) and (abs(right) > 1000 or (abs(left) > 1 and right > 0 and math.log2(abs(left)) * right > 3400)):
                 raise ValueError("power too large")
             return _OPS[type(node.op)](left, right)
         if isinstance(node, ast.UnaryOp) and type(node.op) in _OPS:
@@ -104,6 +106,8 @@ def _public(ip: str) -> bool:
     addr = ipaddress.ip_address(ip)
     if addr.version == 6 and addr.ipv4_mapped:
         addr = addr.ipv4_mapped
+    elif addr.version == 6 and addr in ipaddress.ip_network("64:ff9b::/96"):  # NAT64 wraps an ipv4 address
+        addr = ipaddress.ip_address(int(addr) & 0xFFFFFFFF)
     return addr.is_global and not addr.is_multicast
 
 
@@ -226,12 +230,26 @@ _MARKS = "\u0300-\u036f\u0483-\u0489\u0591-\u05bd\u05bf-\u05c7\u0610-\u061a\u064
          "\u0900-\u0dff\u0e31-\u0e3a\u0e47-\u0e4e\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f"
 _WORD = re.compile(f"(?:[^\\W_]|[{_MARKS}])+", re.UNICODE)
 _INDEX: dict[str, tuple[float, list]] = {}  # file -> (mtime, passages)
+# scripts written without spaces (thai, kana, chinese): index overlapping pairs of characters
+_NOSPACE = re.compile("([\u0e00-\u0e7f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]+)")
+
+
+def tokens(text: str) -> list[str]:
+    out = []
+    for word in _WORD.findall(text.lower()):
+        for i, part in enumerate(_NOSPACE.split(word)):
+            if i % 2:
+                out += [part[j:j + 2] for j in range(max(1, len(part) - 1))]
+            elif part:
+                out.append(part)
+    return out
 
 
 def search_files(query: str, root: str | None = None, k: int = 5) -> str:
     """BM25 over text files in one folder (AUREON_DOCS). Returns passages with their file and line."""
-    base = pathlib.Path(root or os.environ.get("AUREON_DOCS", "")).resolve()
-    if not str(base) or not base.is_dir():
+    folder = root or os.environ.get("AUREON_DOCS", "")
+    base = pathlib.Path(folder).resolve()
+    if not folder or not base.is_dir():  # an empty path would resolve to the current folder
         return "error: no document folder configured (set AUREON_DOCS)"
     passages = []
     for path in sorted(base.rglob("*")):
@@ -255,10 +273,10 @@ def search_files(query: str, root: str | None = None, k: int = 5) -> str:
         passages += [(str(real.relative_to(base)), n, c) for n, c in file_passages]
     if not passages:
         return "no documents found"
-    docs = [_WORD.findall(p[2].lower()) for p in passages]
+    docs = [tokens(p[2]) for p in passages]
     avg = sum(map(len, docs)) / len(docs)
     df = Counter(w for d in docs for w in set(d))
-    q = _WORD.findall(query.lower())
+    q = tokens(query)
     scored = []
     for (name, line, chunk), d in zip(passages, docs):
         tf = Counter(d)
@@ -336,7 +354,7 @@ def check_site(domain: str) -> str:
     lines.append(f"{'ok  ' if xfo else 'MISSING'} framing protection (x-frame-options or csp frame-ancestors)")
     for c in cookies:
         name = c.split("=", 1)[0]
-        flags = c.lower()
+        flags = {a.split("=", 1)[0].strip().lower() for a in c.split(";")[1:]}
         miss = [f for f in ("secure", "httponly", "samesite") if f not in flags]
         lines.append(f"cookie {name}: " + ("ok" if not miss else "missing " + ", ".join(miss)))
     if "server" in headers or "x-powered-by" in headers:
@@ -345,6 +363,9 @@ def check_site(domain: str) -> str:
 
 
 # ---------------------------------------------------------------- prediction ledger
+_LEDGER_LOCK = threading.Lock()
+
+
 def _ledger_path() -> pathlib.Path:
     return pathlib.Path(os.environ.get("AUREON_LEDGER", "aureon-ledger.jsonl"))
 
@@ -358,12 +379,13 @@ def ledger_add(claim: str, confidence: float, resolve_by: str, evidence: str = "
         return f"error: {e}"
     if not 0 <= conf <= 1 or not claim.strip():
         return "error: confidence must be 0-1 and the claim must not be empty"
-    path = _ledger_path()
-    entries = ledger_entries(path)
-    entry = {"id": max((e["id"] for e in entries), default=0) + 1, "made": dt.date.today().isoformat(), "claim": claim.strip()[:500],
-             "confidence": round(conf, 2), "resolve_by": due.isoformat(), "evidence": evidence[:1000], "outcome": None}
-    with path.open("a") as f:
-        f.write(json.dumps(entry) + "\n")
+    with _LEDGER_LOCK:
+        path = _ledger_path()
+        entries = ledger_entries(path)
+        entry = {"id": max((e["id"] for e in entries), default=0) + 1, "made": dt.date.today().isoformat(), "claim": claim.strip()[:500],
+                 "confidence": round(conf, 2), "resolve_by": due.isoformat(), "evidence": evidence[:1000], "outcome": None}
+        with path.open("a") as f:
+            f.write(json.dumps(entry) + "\n")
     return f"recorded prediction #{entry['id']}"
 
 
@@ -375,17 +397,18 @@ def ledger_entries(path: pathlib.Path | None = None) -> list[dict]:
 
 
 def ledger_resolve(entry_id: int, outcome: bool) -> str:
-    path = _ledger_path()
-    entries = ledger_entries(path)
-    for e in entries:
-        if e["id"] == int(entry_id):
-            e["outcome"] = bool(outcome)
-            e["resolved"] = dt.date.today().isoformat()
-            tmp = path.with_suffix(path.suffix + ".tmp")
-            tmp.write_text("".join(json.dumps(x) + "\n" for x in entries))
-            tmp.replace(path)
-            return f"prediction #{entry_id} marked {'right' if outcome else 'wrong'}"
-    return f"error: no prediction #{entry_id}"
+    with _LEDGER_LOCK:
+        path = _ledger_path()
+        entries = ledger_entries(path)
+        for e in entries:
+            if e["id"] == int(entry_id):
+                e["outcome"] = bool(outcome)
+                e["resolved"] = dt.date.today().isoformat()
+                tmp = path.with_suffix(path.suffix + ".tmp")
+                tmp.write_text("".join(json.dumps(x) + "\n" for x in entries))
+                tmp.replace(path)
+                return f"prediction #{entry_id} marked {'right' if outcome else 'wrong'}"
+        return f"error: no prediction #{entry_id}"
 
 
 def ledger_score(path: pathlib.Path | None = None) -> dict:
@@ -405,7 +428,7 @@ _NETNS: list[str] | None = None
 def _no_network() -> list[str]:
     """`unshare -rn` runs the child in an empty network namespace (no internet, no local
     network) where the os allows unprivileged namespaces. Elsewhere the other limits still apply,
-    and AUREON_PYTHON_REQUIRE_NO_NETWORK=1 refuses to run instead."""
+    and it refuses to run unless AUREON_PYTHON_REQUIRE_NO_NETWORK=0."""
     global _NETNS
     if _NETNS is None:
         try:
@@ -421,7 +444,7 @@ def run_python(code: str) -> str:
     Off unless AUREON_ENABLE_PYTHON=1, because it is still code from a model running on your machine."""
     if os.environ.get("AUREON_ENABLE_PYTHON") != "1":
         return "error: python tool is disabled (set AUREON_ENABLE_PYTHON=1 to enable)"
-    if os.environ.get("AUREON_PYTHON_REQUIRE_NO_NETWORK") == "1" and not _no_network():
+    if os.environ.get("AUREON_PYTHON_REQUIRE_NO_NETWORK", "1") != "0" and not _no_network():
         return "error: this system can't run python without network access, and that is required here"
 
     def limits():
@@ -463,12 +486,14 @@ def call_tool(name: str, arguments: str | dict) -> str:
         return f"error: unknown tool {name!r}"
     try:
         args = json.loads(arguments) if isinstance(arguments, str) else dict(arguments or {})
-    except ValueError:
+    except (ValueError, TypeError):
         return "error: arguments were not valid json"
+    if not isinstance(args, dict):
+        return "error: arguments must be a json object"
     fn, schema = TOOLS[name]
     allowed = schema["function"]["parameters"]["properties"]
     args = {k: v for k, v in args.items() if k in allowed}
     try:
         return str(fn(**args))
-    except TypeError as e:
-        return f"error: {e}"
+    except Exception as e:  # bad model arguments must not crash the agent
+        return f"error: {type(e).__name__}: {e}"

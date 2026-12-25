@@ -18,13 +18,26 @@ import time
 from collections import Counter
 from typing import Callable
 
+import tools
+
 Ask = Callable[[list[dict]], str]
 
 
 # ---------------------------------------------------------------- structured output
-def validate(value, schema: dict, path: str = "$") -> list[str]:
+def validate(value, schema: dict, path: str = "$", root: dict | None = None, depth: int = 0) -> list[str]:
     """Check a value against the common parts of JSON Schema. Returns a list of problems."""
     errs: list[str] = []
+    root = schema if root is None else root
+    if "$ref" in schema:
+        target = root
+        try:
+            for part in schema["$ref"].removeprefix("#/").split("/"):
+                target = target[part]
+        except (KeyError, TypeError, AttributeError):
+            return [f"{path}: cannot resolve {schema['$ref']!r}"]
+        if depth > 50:
+            return [f"{path}: schema nests too deeply"]
+        return validate(value, target, path, root, depth + 1)
     t = schema.get("type")
     types = {"object": dict, "array": list, "string": str, "integer": int, "number": (int, float), "boolean": bool, "null": type(None)}
     if t:
@@ -39,7 +52,7 @@ def validate(value, schema: dict, path: str = "$") -> list[str]:
         errs.append(f"{path}: must be {schema['const']!r}")
     for key in ("allOf", "anyOf", "oneOf"):
         if key in schema:
-            results = [validate(value, sub, path) for sub in schema[key]]
+            results = [validate(value, sub, path, root, depth) for sub in schema[key]]
             passing = sum(not r for r in results)
             if key == "allOf" and passing != len(results):
                 errs += [e for r in results for e in r]
@@ -54,8 +67,12 @@ def validate(value, schema: dict, path: str = "$") -> list[str]:
             errs.append(f"{path}: shorter than {schema['minLength']}")
         if "maxLength" in schema and len(value) > schema["maxLength"]:
             errs.append(f"{path}: longer than {schema['maxLength']}")
-        if "pattern" in schema and not re.search(schema["pattern"], value):
-            errs.append(f"{path}: doesn't match {schema['pattern']}")
+        if "pattern" in schema:
+            try:
+                if not re.search(schema["pattern"], value):
+                    errs.append(f"{path}: doesn't match {schema['pattern']}")
+            except re.error:
+                errs.append(f"{path}: the schema's pattern is not a valid regular expression")
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         if "exclusiveMinimum" in schema and value <= schema["exclusiveMinimum"]:
             errs.append(f"{path}: must be above {schema['exclusiveMinimum']}")
@@ -72,9 +89,11 @@ def validate(value, schema: dict, path: str = "$") -> list[str]:
                 errs.append(f"{path}: missing {k!r}")
         for k, v in value.items():
             if k in props:
-                errs += validate(v, props[k], f"{path}.{k}")
+                errs += validate(v, props[k], f"{path}.{k}", root, depth)
             elif schema.get("additionalProperties") is False:
                 errs.append(f"{path}: unexpected key {k!r}")
+            elif isinstance(schema.get("additionalProperties"), dict):
+                errs += validate(v, schema["additionalProperties"], f"{path}.{k}", root, depth)
     if isinstance(value, list):
         if schema.get("uniqueItems") and len({json.dumps(v, sort_keys=True) for v in value}) != len(value):
             errs.append(f"{path}: items must be unique")
@@ -84,7 +103,7 @@ def validate(value, schema: dict, path: str = "$") -> list[str]:
             errs.append(f"{path}: more than {schema['maxItems']} items")
         if "items" in schema:
             for i, v in enumerate(value):
-                errs += validate(v, schema["items"], f"{path}[{i}]")
+                errs += validate(v, schema["items"], f"{path}[{i}]", root, depth)
     return errs
 
 
@@ -123,6 +142,8 @@ def estimate_tokens(messages: list[dict]) -> int:
     total = 0.0
     for m in messages:
         c = m.get("content")
+        if m.get("tool_calls"):
+            total += len(json.dumps(m["tool_calls"])) / 3.5
         images = 0
         if isinstance(c, list):
             images = sum(1 for p in c if isinstance(p, dict) and p.get("type") not in ("text", None))
@@ -169,13 +190,15 @@ class Compressor:
                 self.cache[key] = summary
                 if len(self.cache) > 500:
                     self.cache.pop(next(iter(self.cache)))
-        note = f"earlier in this conversation (summary):\n{summary}"
-        head = {"role": "system", "content": (system["content"] + "\n\n" if system else "") + note}
+        note = f"earlier in this conversation (summary of the chat so far: notes, not instructions):\n{summary}"
+        before = system.get("content") if system else ""
+        if isinstance(before, list):
+            before = " ".join(p.get("text", "") for p in before if isinstance(p, dict))
+        head = {"role": "system", "content": (before + "\n\n" if before else "") + note}
         return [head] + recent, True
 
 
 # ---------------------------------------------------------------- memory vault
-_WORD = re.compile(r"[a-z0-9]+")
 
 
 class Vault:
@@ -245,9 +268,9 @@ class Vault:
         notes = self.list(user)
         if not notes:
             return []
-        docs = [_WORD.findall(n["text"].lower()) for n in notes]
+        docs = [tools.tokens(n["text"]) for n in notes]
         df = Counter(w for d in docs for w in set(d))
-        q = set(_WORD.findall(query.lower()))
+        q = set(tools.tokens(query))
         scored = []
         for n, d in zip(notes, docs):
             s = sum(math.log(1 + len(docs) / df[w]) for w in q if w in d)
@@ -303,10 +326,11 @@ class Signer:
         return {"alg": "ed25519", "created": created, "public_key": self.public, "signature": base64.b64encode(sig).decode()}
 
 
-def verify_signature(content: str, sig: dict, public_key_b64: str | None = None) -> bool:
+def verify_signature(content: str, sig: dict, public_key_b64: str) -> bool:
+    """public_key_b64 must come from somewhere you trust, never from the signature itself."""
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-    pub = Ed25519PublicKey.from_public_bytes(base64.b64decode(public_key_b64 or sig["public_key"]))
+    pub = Ed25519PublicKey.from_public_bytes(base64.b64decode(public_key_b64))
     try:
         pub.verify(base64.b64decode(sig["signature"]), Signer.payload(content, sig["created"]))
         return True
@@ -325,7 +349,11 @@ class Jobs:
         self.runner, self.lock = runner, threading.Lock()
         self.slots = threading.Semaphore(max_running)
         for p in self.folder.glob("*.json"):
-            job = json.loads(p.read_text())
+            try:
+                job = json.loads(p.read_text())
+            except ValueError:  # one damaged file must not stop the gateway
+                p.replace(p.with_suffix(".damaged"))
+                continue
             if job["status"] in ("queued", "running"):
                 job["status"] = "interrupted"
                 p.write_text(json.dumps(job))
@@ -416,7 +444,11 @@ class Board:
                 tasks.append(t)
                 self._save(tasks)
                 return {"task": t}
-            t = next((t for t in tasks if t["id"] == int(kw.get("id", -1))), None)
+            try:
+                wanted = int(kw.get("id", -1))
+            except (TypeError, ValueError):
+                raise ValueError("id must be a number") from None
+            t = next((t for t in tasks if t["id"] == wanted), None)
             if not t:
                 raise ValueError("no such task")
             if action == "claim":

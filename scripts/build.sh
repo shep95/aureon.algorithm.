@@ -44,7 +44,7 @@ IMX=()
 [ -s "$IMATRIX" ] && IMX=(--imatrix "$IMATRIX")
 for q in $QUANTS; do
   dst="$OUT/aureon-9b-$q.gguf"
-  [ -s "$dst" ] || "$LLAMA/build/bin/llama-quantize" "${IMX[@]}" "$BF16" "$dst" "$q"
+  [ -s "$dst" ] || "$LLAMA/build/bin/llama-quantize" ${IMX[@]+"${IMX[@]}"} "$BF16" "$dst" "$q"
 done
 
 [ "${KEEP_BF16:-0}" = 1 ] || rm -f "$BF16"
@@ -53,7 +53,7 @@ rm -rf "$HF"
 # split each model into parts under GitHub's 2 GB release limit
 for q in $QUANTS; do
   whole="$OUT/aureon-9b-$q.gguf"
-  if [ "$(stat -c%s "$whole")" -gt 2000000000 ]; then
+  if [ "$(wc -c < "$whole")" -gt 2000000000 ]; then
     "$LLAMA/build/bin/llama-gguf-split" --split --split-max-size 1900M "$whole" "$OUT/aureon-9b-$q"
     rm -f "$whole"
   fi

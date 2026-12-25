@@ -171,8 +171,8 @@ def test_confidence_report():
 def test_signatures_verify_and_catch_edits(tmp_path):
     s = features.Signer(str(tmp_path / "k.pem"))
     sig = s.sign("the answer is 42", 1767000000)
-    assert features.verify_signature("the answer is 42", sig)
-    assert not features.verify_signature("the answer is 43", sig)
+    assert features.verify_signature("the answer is 42", sig, s.public)
+    assert not features.verify_signature("the answer is 43", sig, s.public)
     assert features.Signer(str(tmp_path / "k.pem")).public == s.public  # same key on restart
     assert oct((tmp_path / "k.pem").stat().st_mode)[-3:] == "600"
 
@@ -231,6 +231,7 @@ def test_self_check_code():
 
 
 def test_agent_verify_retries_failed_code(monkeypatch, tmp_path):
+    monkeypatch.setenv("AUREON_PYTHON_REQUIRE_NO_NETWORK", "0")  # ci runners may not allow unshare
     monkeypatch.setenv("AUREON_ENABLE_PYTHON", "1")
     replies = iter([{"content": "```python\ndef double(x):\n    return x + 2\nassert double(5) == 10\n```"},
                     {"content": "```python\ndef double(x):\n    return x * 2\nassert double(5) == 10\n```"}])

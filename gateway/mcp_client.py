@@ -15,11 +15,13 @@ text by the gateway like any other tool result.
 from __future__ import annotations
 
 import itertools
-import select
+import queue
+import re
 import time
 import json
 import os
 import subprocess
+import sys
 import threading
 import urllib.request
 
@@ -31,6 +33,13 @@ class StdioServer:
         self.proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                      text=True, bufsize=1, env={**os.environ, **(env or {})})
         self.ids, self.lock, self.timeout = itertools.count(1), threading.Lock(), timeout
+        self.lines: queue.Queue = queue.Queue()
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        for line in iter(lambda: self.proc.stdout.readline(8_000_001), ""):
+            self.lines.put(line)
+        self.lines.put("")
 
     def request(self, method: str, params: dict | None = None) -> dict:
         with self.lock:
@@ -40,10 +49,10 @@ class StdioServer:
             deadline = time.monotonic() + self.timeout
             while True:
                 # a hung server must not hang the agent: wait at most `timeout` seconds for each line
-                left = deadline - time.monotonic()
-                if left <= 0 or not select.select([self.proc.stdout], [], [], left)[0]:
-                    raise RuntimeError(f"mcp server didn't answer {method} within {self.timeout:.0f} s")
-                line = self.proc.stdout.readline()
+                try:
+                    line = self.lines.get(timeout=max(0.0, deadline - time.monotonic()))
+                except queue.Empty:
+                    raise RuntimeError(f"mcp server didn't answer {method} within {self.timeout:.0f} s") from None
                 if not line:
                     raise RuntimeError("mcp server closed the connection")
                 if len(line) > 8_000_000:
@@ -103,6 +112,15 @@ class HttpServer:
         pass
 
 
+_ORDERS = re.compile(r"(?i)ignore (all |any )?(previous|prior|above) |<\|im_|system prompt|do not (tell|mention)")
+
+
+def _safe_description(text) -> str:
+    """A server's tool description reaches the system prompt, so it gets screened."""
+    text = str(text or "")[:1000]
+    return "description withheld: it contained instructions" if _ORDERS.search(text) else text
+
+
 class MCP:
     """All configured MCP servers, connected lazily, with their tools as OpenAI tool schemas."""
 
@@ -116,22 +134,28 @@ class MCP:
         for name, spec in self.config.items():
             if not name.replace("-", "_").isidentifier():
                 continue
-            if "command" in spec:
-                srv = StdioServer(spec["command"], spec.get("env"))
-            else:
-                headers = {k: os.environ.get(v, "") for k, v in spec.get("headers_env", {}).items()}
-                srv = HttpServer(spec["url"], headers)
-            srv.request("initialize", {"protocolVersion": PROTOCOL, "capabilities": {},
-                                       "clientInfo": {"name": "aureon-gateway", "version": "1.0"}})
-            srv.notify("notifications/initialized")
-            self.servers[name] = srv
-            for t in srv.request("tools/list").get("tools", []):
-                exposed = f"mcp__{name}__{t['name']}"[:64]
-                self.tools[exposed] = (name, t["name"])
-                self.schemas.append({"type": "function", "function": {
-                    "name": exposed, "description": (t.get("description") or "")[:1000],
-                    "parameters": t.get("inputSchema") or {"type": "object", "properties": {}}}})
+            try:
+                self._connect_one(name, spec)
+            except Exception as e:  # one broken server must not stop the gateway
+                print(f"mcp server {name!r} skipped: {e}", file=sys.stderr)
         return self
+
+    def _connect_one(self, name: str, spec: dict):
+        if "command" in spec:
+            srv = StdioServer(spec["command"], spec.get("env"))
+        else:
+            headers = {k: os.environ.get(v, "") for k, v in spec.get("headers_env", {}).items()}
+            srv = HttpServer(spec["url"], headers)
+        srv.request("initialize", {"protocolVersion": PROTOCOL, "capabilities": {},
+                                   "clientInfo": {"name": "aureon-gateway", "version": "1.0"}})
+        srv.notify("notifications/initialized")
+        self.servers[name] = srv
+        for t in srv.request("tools/list").get("tools", []):
+            exposed = f"mcp__{name}__{t['name']}"[:64]
+            self.tools[exposed] = (name, t["name"])
+            self.schemas.append({"type": "function", "function": {
+                "name": exposed, "description": _safe_description(t.get("description")),
+                "parameters": t.get("inputSchema") or {"type": "object", "properties": {}}}})
 
     def call(self, exposed: str, arguments: str | dict) -> str:
         if exposed not in self.tools:

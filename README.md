@@ -25,7 +25,7 @@
 | | |
 | --- | --- |
 | **size** | 5.8 gb model + 0.9 gb vision, down from 19.3 gb |
-| **memory** | 6.2 gb measured, with vision and a 4k context |
+| **memory** | 6.2 gb measured, with vision and a 4k context (with swap on, see MEASUREMENTS.md) |
 | **sees** | text, images, video |
 | **thinks** | off · low · high · max, picked per message or automatically |
 | **tools** | calculator, safe web fetch, search over your files, prediction ledger, optional python |
@@ -140,7 +140,7 @@ step budget runs out. At most four tool calls are allowed per step.
 scripts/fetch_base.sh base                       # pinned qwen3.5-9b, sha256-checked
 scripts/build.sh base /path/to/llama.cpp dist    # ~45 gb disk, ~8 gb memory, run it alone
 python3 eval/run_eval.py --url http://127.0.0.1:8080
-scripts/verify.sh dist
+AUREON_LOCAL_BUILD=1 scripts/verify.sh dist   # your own build; serve.sh takes the same variable
 ```
 
 ---
@@ -153,10 +153,26 @@ tested 25 dec 2026 on a 2-core cpu with no gpu. A normal 8-core laptop is severa
 | --- | --- |
 | identity | "i am aureon, an ai model made by houseofasher", also under a renaming attack |
 | vision | red square + blue circle → described correctly |
-| compression vs 16-bit | same top prediction 93.8% of the time, perplexity +4.9% (small sample) |
-| speed | 2.2 tokens/s, 3.1 with the speed-up head on code (87 of 93 guesses accepted) |
-| template tests | 14 passing, including a check with the real tokenizer that the original template lets a user open a fake system turn and aureon's does not |
-| gateway tests | 38 passing, end to end against a stand-in model server |
+| compression vs 16-bit | same top prediction 95.5% of the time, perplexity +2.0% (calibrated build, small sample) |
+| speed | about 2.2 tokens/s; see [MEASUREMENTS.md](MEASUREMENTS.md) |
+| template tests | including a check with the real tokenizer that the original template lets a user open a fake system turn and aureon's does not |
+| gateway tests | end to end against a stand-in model server |
+
+---
+
+## run it on your own machine only
+
+nothing aureon needs while running is hosted by anyone else. the model server and gateway
+listen on this machine, and the full test passes with the network switched off.
+
+```bash
+scripts/build_mini.sh /path/to/llama.cpp dist-mini
+AUREON_MODEL=mini AUREON_LOCAL_BUILD=1 scripts/selftest.sh dist-mini /path/to/llama-server --offline
+```
+
+you need the internet once, to get llama.cpp and the base model. keep your own copies and set
+`AUREON_BASE_URL` to build without hugging face. tools that read the web (`fetch_url`,
+`check_site`, feeds, mcp servers) only reach out when you use or configure them.
 
 ---
 
@@ -190,8 +206,9 @@ tests/        template, gateway, persona and eval-checker tests
 - [x] gateway: thinking levels, screening, keys, tools, agent loop
 - [x] personality: core + branches
 - [x] eval and red-team suites
-- [ ] calibrated 4-bit and 3-bit builds, 4-bit conversation memory
-- [ ] aureon-mini (2b) for phones
+- [x] calibrated 4-bit and 3-bit builds
+- [ ] 4-bit conversation memory
+- [x] aureon-mini (2b) for phones
 - [ ] voice input
 - [ ] signed releases
 - [ ] gpu and phone builds with device speed tests
