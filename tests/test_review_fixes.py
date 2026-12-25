@@ -200,3 +200,9 @@ def test_thinking_never_takes_the_whole_reply():
     for level, asked in (("low", 500), ("high", 300), ("max", 1000)):
         body, _ = gw.prepare({"messages": [{"role": "user", "content": "hi"}], "reasoning": level, "max_tokens": asked})
         assert 0 < body["reasoning_budget_tokens"] <= asked // 2
+
+
+def test_agent_asks_again_when_the_model_answers_with_nothing(monkeypatch):
+    replies = iter([{"role": "assistant", "content": ""}, {"role": "assistant", "content": "16 plum trees"}])
+    monkeypatch.setattr(gw, "post_json", lambda *a, **k: {"choices": [{"message": next(replies)}]})
+    assert gw.run_agent("http://x", "count", [], 3)["answer"] == "16 plum trees"

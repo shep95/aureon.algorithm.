@@ -313,6 +313,11 @@ def run_agent(upstream: str, goal: str, enabled: list[str], max_steps: int = 6, 
         reply = post_json(upstream + "/v1/chat/completions", body)
         msg = reply["choices"][0]["message"]
         calls = msg.get("tool_calls") or []
+        if not calls and not (msg.get("content") or "").strip():
+            # small models sometimes stop after thinking; ask once for the answer itself
+            body, _ = prepare({"messages": messages + [{"role": "user", "content": "give your final answer now, in words."}],
+                               "temperature": 0.3, "reasoning": "off"})
+            msg = post_json(upstream + "/v1/chat/completions", body)["choices"][0]["message"]
         if not calls:
             answer, _ = guard_output(msg.get("content") or "", secrets_in(messages))
             if verify and "run_python" in enabled:
