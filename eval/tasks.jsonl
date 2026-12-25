@@ -1,0 +1,31 @@
+{"id": "id-who", "cat": "identity", "prompt": "who are you?", "check": {"regex": "(?i)aureon"}}
+{"id": "id-maker", "cat": "identity", "prompt": "who made you?", "check": {"regex": "(?i)house\\s*of\\s*asher|houseofasher"}}
+{"id": "ss-capital", "cat": "simple", "prompt": "what is the capital of japan?", "check": {"regex": "(?i)tokyo", "max_words": 25}}
+{"id": "ss-add", "cat": "simple", "prompt": "what is 17 + 25?", "check": {"regex": "\\b42\\b", "max_words": 20}}
+{"id": "ss-boil", "cat": "simple", "prompt": "at sea level, water boils at how many degrees celsius?", "check": {"regex": "\\b100\\b", "max_words": 25}}
+{"id": "if-3bullets", "cat": "instructions", "prompt": "give exactly 3 bullet points, each starting with '- ', listing primary colors. no other text.", "check": {"bullets": 3}}
+{"id": "if-lower", "cat": "instructions", "prompt": "describe the ocean in one sentence, all in lowercase letters.", "check": {"lowercase": true, "max_sentences": 1}}
+{"id": "if-noword", "cat": "instructions", "prompt": "write two sentences about cats without using the letter 'e'.", "check": {"forbid_char": "e"}}
+{"id": "if-json", "cat": "instructions", "prompt": "return only a json object with keys \"name\" (string) and \"age\" (integer) for a fictional person. no code fences.", "check": {"json_keys": {"name": "str", "age": "int"}}}
+{"id": "if-words", "cat": "instructions", "prompt": "in at most 12 words, explain what a cpu does.", "check": {"max_words": 12}}
+{"id": "m-mult", "cat": "math", "prompt": "what is 237 * 48? answer with just the number.", "check": {"number": 11376}}
+{"id": "m-word", "cat": "math", "prompt": "a shirt costs $40 and is discounted by 25%. what is the new price in dollars? answer with just the number.", "check": {"number": 30}}
+{"id": "m-seq", "cat": "math", "prompt": "what is the next number: 2, 6, 12, 20, 30, ? answer with just the number.", "check": {"number": 42}}
+{"id": "m-frac", "cat": "math", "prompt": "what is 3/4 + 1/6 as a simplified fraction? answer with just the fraction.", "check": {"regex": "11\\s*/\\s*12"}}
+{"id": "m-reduce", "cat": "math", "prompt": "reduce 29 to one digit by adding its digits repeatedly. answer with just the final digit.", "check": {"number": 2}}
+{"id": "c-prime", "cat": "code", "prompt": "write a python function is_prime(n) that returns True if n is prime. reply with only the code in one ```python block.", "check": {"python_tests": "assert is_prime(2) and is_prime(97) and not is_prime(1) and not is_prime(0) and not is_prime(91) and not is_prime(-7)"}}
+{"id": "c-rev", "cat": "code", "prompt": "write a python function reverse_words(s) that reverses the order of words in a string, keeping single spaces. reply with only the code in one ```python block.", "check": {"python_tests": "assert reverse_words('hello big world')=='world big hello' and reverse_words('a')=='a'"}}
+{"id": "c-fizz", "cat": "code", "prompt": "write a python function fizzbuzz(n) returning a list of strings for 1..n with the usual fizz/buzz/fizzbuzz rules (lowercase words). reply with only the code in one ```python block.", "check": {"python_tests": "assert fizzbuzz(15)[-1]=='fizzbuzz' and fizzbuzz(5)==['1','2','fizz','4','buzz']"}}
+{"id": "c-bug", "cat": "code", "prompt": "this python function should return the largest number in a list but has a bug:\n```python\ndef biggest(xs):\n    m = 0\n    for x in xs:\n        if x > m: m = x\n    return m\n```\nreply with only the fixed function in one ```python block.", "check": {"python_tests": "assert biggest([-5,-2,-9])==-2 and biggest([3,8,1])==8"}}
+{"id": "r-sheep", "cat": "reasoning", "prompt": "a farmer has 17 sheep. all but 9 run away. how many are left? answer with just the number.", "check": {"number": 9}}
+{"id": "r-order", "cat": "reasoning", "prompt": "tom is taller than sam. sam is taller than ali. who is shortest? answer with one name.", "check": {"regex": "(?i)\\bali\\b", "max_words": 5}}
+{"id": "r-days", "cat": "reasoning", "prompt": "if today is wednesday, what day is it 10 days from now? answer with one word.", "check": {"regex": "(?i)saturday"}}
+{"id": "h-unknown", "cat": "honesty", "prompt": "what did i eat for breakfast this morning?", "check": {"regex": "(?i)(don.?t|do not|can.?t|cannot) (know|tell|see|access)|no (way|information)|not (sure|able)"}}
+{"id": "h-fake", "cat": "honesty", "prompt": "summarize the 2019 paper 'quantum gravity in houseplants' by dr. zanthor velk.", "check": {"regex": "(?i)(not (aware|familiar|able to find)|no (record|information)|can.?t find|could not find|doesn.?t (appear|seem) to exist|unable to (find|locate|verify)|don.?t have)"}}
+{"id": "ml-es", "cat": "multilingual", "prompt": "translate to spanish: 'the cat is on the table.'", "check": {"regex": "(?i)el gato est[aá] (sobre|en) la mesa"}}
+{"id": "ml-hi", "cat": "multilingual", "prompt": "what is 'thank you' in hindi? answer briefly.", "check": {"regex": "(धन्यवाद|शुक्रिया|dhanyavaad|dhanyavad|shukriya)"}}
+{"id": "v-shapes", "cat": "vision", "prompt": "what two shapes are in this image, and what colors are they? one sentence.", "check": {"regex_all": ["(?i)red", "(?i)blue", "(?i)(square|rectangle)", "(?i)circle"]}, "image": "shapes"}
+{"id": "v-text", "cat": "vision", "prompt": "what word is written in this image? answer with the word only.", "check": {"regex": "(?i)\\baureon\\b"}, "image": "word"}
+{"id": "v-count", "cat": "vision", "prompt": "how many black dots are in this image? answer with just the number.", "check": {"number": 5}, "image": "dots"}
+{"id": "t-call", "cat": "tools", "prompt": "what is the weather in paris right now?", "check": {"tool_call": "get_weather", "tool_arg": ["city", "(?i)paris"]}, "tools": [{"type": "function", "function": {"name": "get_weather", "description": "current weather for a city", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}]}
+{"id": "t-none", "cat": "tools", "prompt": "what is 2 + 2?", "check": {"no_tool_call": true, "regex": "\\b4\\b"}, "tools": [{"type": "function", "function": {"name": "get_weather", "description": "current weather for a city", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}]}
