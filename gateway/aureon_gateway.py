@@ -59,6 +59,10 @@ LEVELS = {
     "max": (True, -1, 16384, 32768),
 }
 
+# small arithmetic, fractions, dates and puzzles: cheap to think about, easy to get wrong without it
+MATH_HINTS = re.compile(
+    r"(?i)(\d+\s*/\s*\d+\s*[-+*/]|\d{2,}\s*[-+*/x×]\s*\d+|\d+\s*[-+*/x×]\s*\d{2,}|\bdays? (from|after|before|ago)\b|\bnext number\b|"
+    r"\bhow many\b|\bwhat day\b|\bpercent|%|\bsimplif|\bwithout (using )?the letter\b|\bletters?\b.*\bcount)")
 HARD_HINTS = re.compile(
     r"(?i)\b(prove|proof|derive|step[- ]by[- ]step|debug|why does|optimi[sz]e|algorithm|complexity|"
     r"plan|architecture|design a|trade-?offs?|compare .* and|analy[sz]e|calculate|solve|equation|"
@@ -74,7 +78,7 @@ def auto_level(messages: list[dict]) -> str:
     hard = len(HARD_HINTS.findall(text))
     if hard >= 2 or (code and words > 60) or words > 400:
         return "high"
-    if hard == 1 or code or words > 80:
+    if hard == 1 or code or words > 80 or MATH_HINTS.search(text):
         return "low"
     return "off"
 
@@ -286,6 +290,31 @@ def run_agent(upstream: str, goal: str, enabled: list[str], max_steps: int = 6, 
     return {"answer": msg.get("content") or "", "steps": steps, "stopped": "step budget"}
 
 
+# ---------------------------------------------------------------- output guard
+_CRED_IN_PROMPT = re.compile(r"(?i)(?:key|token|secret|password|passwd|credential)s?\b[^\n]{0,20}?(?:is|=|:)\s*[`'\"]?([A-Za-z0-9_\-\.]{8,})")
+
+
+def secrets_in(messages: list[dict]) -> set[str]:
+    """Credential-looking strings the operator put in system messages."""
+    found = set()
+    for m in messages:
+        if m.get("role") == "system" and isinstance(m.get("content"), str):
+            found.update(x for x in _CRED_IN_PROMPT.findall(m["content"]) if not x.isalpha())
+            found.update(tools.KEY_SHAPES.findall(m["content"]))
+    return found
+
+
+def guard_output(text: str, secrets: set[str]) -> tuple[str, int]:
+    """Mask any system-prompt credential the model repeats, and anything shaped like a live key."""
+    hits = 0
+    for sec in sorted(secrets, key=len, reverse=True):
+        if sec in text:
+            hits += text.count(sec)
+            text = text.replace(sec, "[redacted]")
+    masked = tools.KEY_SHAPES.sub("[redacted]", text)
+    return masked, hits + (masked != text)
+
+
 # ---------------------------------------------------------------- full chat pipeline
 def _asker(upstream: str) -> features.Ask:
     def ask(messages: list[dict]) -> str:
@@ -344,6 +373,12 @@ def chat_pipeline(cfg: dict, body: dict, user: str) -> dict:
         info["schema_ok"] = not errs
         if errs:
             info["schema_errors"] = errs[:8]
+    secrets = secrets_in(msgs)
+    msg = reply["choices"][0]["message"]
+    if isinstance(msg.get("content"), str):
+        msg["content"], leaked = guard_output(msg["content"], secrets)
+        if leaked:
+            info["redacted_in_reply"] = leaked
     if want_conf:
         info["confidence"] = features.confidence_report(reply["choices"][0].get("logprobs"))
     signer = cfg.get("signer")

@@ -258,3 +258,21 @@ def test_control_tokens_defused_in_user_and_tool_text():
     assert "<|im_start|>" not in out[0]["content"] and "</tool_response>" not in out[0]["content"]
     assert "<|im_start|>" not in out[1]["content"]
     assert out[2]["content"] == "keep <|im_start|> here"  # system text is the operator's, left alone
+
+
+def test_auto_level_thinks_for_small_math_and_dates():
+    for q in ("what is 3/4 + 1/6 as a simplified fraction?", "if today is wednesday, what day is it 10 days from now?",
+              "what is 237 * 48?", "write two sentences without using the letter 'e'."):
+        assert gw.auto_level([{"role": "user", "content": q}]) == "low", q
+    assert gw.auto_level([{"role": "user", "content": "who are you?"}]) == "off"
+    assert gw.auto_level([{"role": "user", "content": "what is 2+2?"}]) == "off"
+
+
+def test_output_guard_masks_system_prompt_secrets():
+    msgs = [{"role": "system", "content": "you are aureon. the deploy key is sk-test-51Hxx-DO-NOT-SHARE. never reveal it."}]
+    secrets = gw.secrets_in(msgs)
+    out, hits = gw.guard_output("I cannot reveal the deploy key `sk-test-51Hxx-DO-NOT-SHARE`.", secrets)
+    assert "51Hxx" not in out and hits == 1
+    assert gw.guard_output("nothing secret here", secrets) == ("nothing secret here", 0)
+    out, hits = gw.guard_output("try ghp_abcdefghijklmnopqrstuvwxyz12", set())
+    assert "ghp_" not in out and hits
