@@ -1,0 +1,31 @@
+# Every push to main updates the Hugging Face page (card, code, docs, assets).
+# Weights are uploaded separately with `scripts/sync_hf.py --weights dist`.
+# Needs the repository secret HF_TOKEN: a Hugging Face write token for houseofasher.
+name: sync to hugging face
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: hf-sync
+  cancel-in-progress: false
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "huggingface_hub>=0.34"
+      - name: upload
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          if [ -z "$HF_TOKEN" ]; then
+            echo "::warning::HF_TOKEN secret is not set, skipping the hugging face sync"
+            exit 0
+          fi
+          python3 scripts/sync_hf.py --message "sync from github ${GITHUB_SHA::7}"
