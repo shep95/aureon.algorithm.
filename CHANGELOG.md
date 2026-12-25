@@ -1,5 +1,16 @@
 # changelog
 
+## 1.2 (25 dec 2026)
+- security: 12 fixes (forged browser requests, dns rebinding, llama-server keyed by default, key-guess
+  rate limit, guarded streaming and agent answers, pinned fetch connections, no-network python,
+  socket timeouts and request caps, malformed-request handling, job and board caps)
+- quality: aureon calls tools for live data instead of inventing it (it made up paris weather)
+- speed and memory, all measured: speed-up head only where it helps (8+ cores or gpu), repack and
+  vision chosen by memory, one slot and capped caches on small machines (a long request had grown
+  past the limit), cache-friendly personality branches
+- upgrades: llama.cpp 0376b39, github actions v7, python 3.13, huggingface_hub 2.8; ci now installs
+  cryptography (memory and signing tests would have failed)
+
 ## 1.1 (25 dec 2026)
 - calibrated 4-bit (importance matrix): quality loss halved at the same 5.8 gb
   (same top prediction 93.8% -> 95.5%, perplexity gap +4.9% -> +2.0%)

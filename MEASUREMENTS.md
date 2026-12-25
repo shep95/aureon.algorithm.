@@ -68,6 +68,13 @@ prompt cache: the personality (about 524 tokens) is read once (29.6 s here); lat
 and read only the new words. branches are now kept stable through a conversation so the cached
 prompt isn't thrown away when the topic shifts.
 
-memory: with repack on, an 8 gb machine without swap ran out of memory loading vision; serve.sh now
-repacks only with 12 gb or more. measured with repack off: 1.9 gb in use plus 4.9 gb of reclaimable
-file cache.
+memory under a 6.4 gb limit without swap (about what an 8 gb laptop has left after the os; 9b, 4-bit, 8k context):
+
+| repack | vision | result |
+| --- | --- | --- |
+| on | on | ran out of memory while loading vision |
+| off | on | weights didn't stay cached: re-read from disk at ~100 mb/s, 0.22–0.25 tok/s |
+| on | off | steady 2.2–2.3 tok/s, 5.9 gb in use, no disk reads |
+
+serve.sh therefore loads the 9b's vision only with 12 gb or more; aureon-mini handles images on
+small machines. the 1.0 note of "6.2 gb with vision" was measured with swap on.

@@ -22,13 +22,14 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 "$REPO/scripts/verify.sh" "$DIR"
 
 # the release splits the model into parts; llama.cpp loads them from the first one
-MODEL="$DIR/aureon-9b-$QUANT.gguf"
-[ -f "$MODEL" ] || MODEL="$(ls "$DIR"/aureon-9b-"$QUANT"-00001-of-*.gguf 2>/dev/null | head -1)"
-[ -f "$MODEL" ] || { echo "no aureon-9b-$QUANT model file in $DIR" >&2; exit 1; }
+# AUREON_MODEL=9b (default) or mini
+NAME="aureon-${AUREON_MODEL:-9b}"; [ "$NAME" = aureon-mini ] || NAME="aureon-9b"
+MODEL="$DIR/$NAME-$QUANT.gguf"
+[ -f "$MODEL" ] || MODEL="$(ls "$DIR"/"$NAME"-"$QUANT"-00001-of-*.gguf 2>/dev/null | head -1)"
+[ -f "$MODEL" ] || { echo "no $NAME-$QUANT model file in $DIR" >&2; exit 1; }
 
 args=(
   -m "$MODEL"
-  --mmproj "$DIR/aureon-9b-mmproj-f16.gguf"        # vision
   --jinja --chat-template-file "$REPO/model/chat_template.jinja"
   # llama-server asks templates to think unless told not to; aureon answers
   # directly. a request can still send chat_template_kwargs {"enable_thinking": true}.
@@ -54,16 +55,34 @@ if [ "$SPEC" = auto ]; then
 fi
 [ "$SPEC" = on ] && args+=(--spec-type draft-mtp --spec-draft-n-max 2)
 
-# repacking copies the weights into cpu-friendly layout in ordinary memory: ~21% faster writing on
-# a 2-core cpu (2.04 -> 2.48 tok/s), but the 5.4 gb model then can't be paged out, which crashes
-# 8 gb machines once vision loads. auto: repack with 12 gb or more. AUREON_REPACK=on|off overrides.
-REPACK="${AUREON_REPACK:-auto}"
-if [ "$REPACK" = auto ]; then
-  if [ -r /proc/meminfo ]; then MEM_KB=$(awk '/MemTotal/{print $2}' /proc/meminfo)
-  else MEM_KB=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1024 )); fi
-  if [ "${MEM_KB:-0}" -ge 12000000 ]; then REPACK=on; else REPACK=off; fi
+# memory plan, measured under a 6.4 gb limit without swap, about an 8 gb laptop after the os (MEASUREMENTS.md):
+# - repacking puts the weights in cpu-friendly layout in ordinary memory: ~21% faster writing.
+# - the 9b with repack AND vision ran out of memory; with vision and no repack the weights didn't
+#   stay cached and were re-read from disk for every word (0.22 tok/s).
+# - the 9b with repack and no vision ran steadily at 2.2-2.3 tok/s using 5.9 gb.
+# so: 12 gb or more -> repack + vision. less -> repack, no vision (use aureon-mini for images).
+# AUREON_REPACK=on|off and AUREON_VISION=on|off override.
+if [ -r /proc/meminfo ]; then MEM_KB=$(awk '/MemTotal/{print $2}' /proc/meminfo)
+else MEM_KB=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1024 )); fi
+BIG=0; [ "${MEM_KB:-0}" -ge 12000000 ] && BIG=1
+MMPROJ="$DIR/aureon-9b-mmproj-f16.gguf"
+case "$MODEL" in *aureon-mini*) MMPROJ="$DIR/aureon-mini-mmproj-f16.gguf"; BIG=1 ;; esac
+VISION="${AUREON_VISION:-auto}"; [ "$VISION" = auto ] && { [ $BIG = 1 ] && VISION=on || VISION=off; }
+REPACK="${AUREON_REPACK:-on}"
+if [ $BIG = 0 ] && [ "$VISION" = on ] && [ -z "${AUREON_REPACK:-}" ]; then
+  REPACK=off
+  echo "note: vision on a machine under 12 gb: weights stay pageable, expect slow replies. aureon-mini is better here." >&2
 fi
 [ "$REPACK" = off ] && args+=(--no-repack)
+# llama-server's defaults (several parallel slots, an 8 gb prompt cache in memory, 8 checkpoints of
+# the linear-attention state per slot) grew past 8 gb on a long request with tools and got the
+# server killed. small machines get one slot, a 1 gb prompt cache and 3 checkpoints.
+if [ $BIG = 0 ]; then
+  args+=(-np "${AUREON_SLOTS:-1}" --cache-ram 1024 --ctx-checkpoints 3 -b 256 -ub 256)
+else
+  args+=(-np "${AUREON_SLOTS:-4}" --cache-ram 4096)
+fi
+if [ "$VISION" = on ] && [ -f "$MMPROJ" ]; then args+=(--mmproj "$MMPROJ"); fi
 
 case "$HOST" in
   127.0.0.1|localhost|::1) ;;
