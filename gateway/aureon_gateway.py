@@ -22,6 +22,8 @@ What it adds on top of the model server:
   board            POST /v1/board: a task board shared by every app using this gateway
   self-check       agent "verify": true runs the python in an answer and retries on failure
   mcp              --mcp servers.json: tools from MCP servers, enabled per task with "mcp"
+  voice            /v1/audio/transcriptions (whisper.cpp, AUREON_WHISPER_URL) and
+                   /v1/audio/speech (AUREON_TTS_URL), both openai-style
 
 Only the python standard library is used.
 """
@@ -411,6 +413,8 @@ class Gateway(BaseHTTPRequestHandler):
         self._send(404, {"error": {"message": "not found"}})
 
     def do_POST(self):
+        if self.path in ("/v1/audio/transcriptions", "/v1/audio/speech"):
+            return self._audio()
         if self.path not in ("/v1/chat/completions", "/v1/agent", "/v1/memory", "/v1/jobs", "/v1/board"):
             return self._send(404, {"error": {"message": "not found"}})
         client = self._guard()
@@ -486,6 +490,52 @@ class Gateway(BaseHTTPRequestHandler):
             vault.clear(user)
             return self._send(200, {"cleared": True})
         return self._send(400, {"error": {"message": "action must be add, list, delete or clear"}})
+
+    def _audio(self):
+        """Voice: speech-to-text through a whisper.cpp server (AUREON_WHISPER_URL) and
+        text-to-speech through an OpenAI-compatible speech server (AUREON_TTS_URL)."""
+        if not self._guard():
+            return
+        n = int(self.headers.get("content-length") or 0)
+        limit = 25 * 2**20
+        if n <= 0 or n > limit:
+            return self._send(413 if n else 400, {"error": {"message": "audio body must be 1 byte to 25 MB"}})
+        raw = self.rfile.read(n)
+        try:
+            if self.path == "/v1/audio/transcriptions":
+                url = os.environ.get("AUREON_WHISPER_URL", "").rstrip("/")
+                if not url:
+                    return self._send(400, {"error": {"message": "voice input is off: set AUREON_WHISPER_URL (whisper.cpp server)"}})
+                ctype = self.headers.get("content-type", "")
+                if not ctype.startswith("multipart/form-data"):
+                    return self._send(400, {"error": {"message": "send the audio as multipart/form-data with a 'file' field"}})
+                req = urllib.request.Request(url + "/inference", data=raw, headers={"content-type": ctype})
+                with urllib.request.urlopen(req, timeout=600) as r:
+                    out = json.loads(r.read())
+                text = strip_hidden(str(out.get("text", "")).strip())
+                return self._send(200, {"text": text})
+            url = os.environ.get("AUREON_TTS_URL", "").rstrip("/")
+            if not url:
+                return self._send(400, {"error": {"message": "voice output is off: set AUREON_TTS_URL"}})
+            body = json.loads(raw)
+            text = str(body.get("input", ""))[:4000]
+            if not text.strip():
+                return self._send(400, {"error": {"message": "input text is required"}})
+            fwd = {"model": body.get("model", "tts"), "input": text, "voice": body.get("voice", "default"),
+                   "response_format": body.get("response_format", "wav")}
+            req = urllib.request.Request(url + "/v1/audio/speech", data=json.dumps(fwd).encode(), headers={"content-type": "application/json"})
+            with urllib.request.urlopen(req, timeout=600) as r:
+                audio, ctype = r.read(50 * 2**20), r.headers.get("content-type", "audio/wav")
+            self.send_response(200)
+            self.send_header("content-type", ctype)
+            self.send_header("content-length", str(len(audio)))
+            self.end_headers()
+            self.wfile.write(audio)
+        except (ValueError, KeyError):
+            self._send(400, {"error": {"message": "bad request"}})
+        except Exception as e:
+            log.exception("audio failed")
+            self._send(502, {"error": {"message": f"voice server unavailable: {type(e).__name__}"}})
 
     def _stream(self, up: str, body: dict):
         req = urllib.request.Request(up + "/v1/chat/completions", data=json.dumps(body).encode(),
