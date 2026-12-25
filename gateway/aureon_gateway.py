@@ -32,6 +32,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import hmac
+import http.client
 import json
 import logging
 import os
@@ -741,12 +742,21 @@ class Gateway(BaseHTTPRequestHandler):
             self.send_header("connection", "close")
             self.end_headers()
             self.close_connection = True
-            for raw in r:
-                for out in guard.feed(raw):
-                    self.wfile.write(out)
-                    self.wfile.flush()
+            done = False
+            try:
+                for raw in r:
+                    done = done or raw.strip() == b"data: [DONE]"
+                    for out in guard.feed(raw):
+                        self.wfile.write(out)
+                        self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                return  # the client or the model went away; nothing useful left to send
+            except (OSError, http.client.HTTPException) as e:
+                log.warning("model stream broke: %s", e)
             for out in guard.close():
                 self.wfile.write(out)
+            if not done:  # say so, or a cut-off answer looks like a finished one
+                self.wfile.write(b'data: {"error": {"message": "the model server stopped mid-answer; this reply is incomplete"}}\n\n')
             self.wfile.flush()
 
 

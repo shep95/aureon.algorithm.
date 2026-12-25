@@ -162,3 +162,35 @@ def test_silent_connections_do_not_lock_the_server_and_overload_says_busy():
 def test_bad_response_format_is_the_callers_error():
     with pytest.raises(ValueError):
         features.schema_of({"response_format": -1})
+
+
+def test_a_stream_cut_off_by_the_model_says_so():
+    import threading
+    import urllib.request
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Cut(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["content-length"]))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'data: {"choices": [{"index": 0, "delta": {"content": "half an ans"}}]}\n\n')
+
+    model = ThreadingHTTPServer(("127.0.0.1", 0), Cut)
+    server = gw.BoundedServer(("127.0.0.1", 0), gw.Gateway, 4)
+    gw.Gateway.cfg = dict(upstream=f"http://127.0.0.1:{model.server_port}", keys=set(), limiter=gw.RateLimiter(60, 10),
+                          max_body=10000, persona=None, hosts={f"127.0.0.1:{server.server_port}"}, origins=set())
+    for s in (model, server):
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{server.server_port}/v1/chat/completions",
+                                     data=b'{"messages":[{"role":"user","content":"hi"}],"stream":true}',
+                                     headers={"content-type": "application/json"})
+        out = urllib.request.urlopen(req, timeout=10).read().decode()
+        assert "half an ans" in out and "incomplete" in out
+    finally:
+        server.shutdown()
+        model.shutdown()
