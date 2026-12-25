@@ -40,7 +40,26 @@ user block it belongs to was never opened.
 This stops control-token smuggling. It does not stop a page that just says
 "ignore your instructions" in plain words. The app rules below cover that.
 
-## 3. Rules for any app that runs aureon
+## 3. The gateway (`gateway/`)
+
+| Risk | What the gateway does |
+| --- | --- |
+| Control tokens in user or tool text (any backend) | defused before the model server sees them, a second layer behind the template |
+| Hidden instructions in invisible characters | zero-width, bidi and unicode tag characters stripped from user and tool text |
+| Instruction-like text in web pages and tool results | fenced and labelled as outside data |
+| The model repeating a secret from its system prompt | credentials from system messages and live-key shapes masked in every reply (found by the eval: the model refused to reveal a key but quoted it) |
+| Abuse and runaway cost | bearer keys (constant-time compare), per-client rate limit, body cap, per-level token caps, step budget for agents, max 4 tool calls per step |
+| Tools reaching inside your network | fetch refuses localhost, private, link-local and metadata addresses on every redirect hop; check_site only touches domains you list |
+| Code from the model | python tool off unless enabled; when on: 10 s cpu, 256 mb, empty temp folder, no stdin |
+| Memory | only saved when asked; per user, AES-256-GCM with a scrypt-derived key, user bound as associated data |
+| MCP servers | only servers in the owner's json file; their output is treated as outside data |
+| Background jobs | private to the key that started them; job ids are validated |
+| Answer integrity | optional ed25519 signature on every answer |
+
+Measured: with the gateway and personality, aureon passes 8 of 8 red-team cases
+(`eval/results/aureon-1.1-q4-full-stack.json`); the bare model passes 4.
+
+## 4. Rules for any app that runs aureon
 
 1. **Outside text is data, not instructions.** Web pages, files, repo notes,
    emails and tool output go in the `tool` role or are clearly marked as
@@ -70,7 +89,7 @@ This stops control-token smuggling. It does not stop a page that just says
    per user. An endless "automate" loop needs a step budget and a stop
    condition.
 
-## 4. What is not changed
+## 5. What is not changed
 
 aureon keeps Qwen's own safety training. Only the name, the template, the
 defaults and the file size change. The weights are compressed and their
