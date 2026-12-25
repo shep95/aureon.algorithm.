@@ -53,3 +53,28 @@ def test_conflicting_rules_resolved():
     assert "simple question, simple answer" in text
     assert "ethnicity" not in text
     assert "permission" in text  # offensive testing needs permission
+
+
+def test_teaching_branch_routes_and_trigger_line_hidden():
+    assert "teaching" in pick("teach me how photosynthesis works")
+    assert "teaching" not in pick("what is the capital of japan?")
+    assert "triggers" not in build.load("teaching")
+
+
+def test_plugin_branch_drop_in(tmp_path, monkeypatch):
+    branches = tmp_path / "branches"
+    branches.mkdir()
+    for f in (build.HERE / "branches").glob("*.md"):
+        (branches / f.name).write_text(f.read_text())
+    (branches / "cooking.md").write_text("<!-- triggers: \\b(recipe|cook|bake)\\b -->\ncooking branch\n- give quantities in grams and cups.\n")
+    (branches / "broken.md").write_text("<!-- triggers: ([unclosed -->\nbroken\n")
+    (tmp_path / "core.md").write_text(build.load("core"))
+    monkeypatch.setattr(build, "HERE", tmp_path)
+    assert "cooking" in pick("give me a recipe to bake bread")
+    assert "cooking branch" in build.system_prompt([{"role": "user", "content": "bake a cake"}])
+
+
+def test_branch_names_cannot_escape_folder():
+    import pytest
+    with pytest.raises(ValueError):
+        build.load("../core")

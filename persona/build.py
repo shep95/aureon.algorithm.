@@ -30,7 +30,21 @@ ROUTES = {
     "spiritual": r"\b(god|father|scripture|bible|quran|gita|veda|vedic|spiritual|soul|karma|dharma|religio\w*|prayer|vishnu|shiva|brahma|allah|jesus|krishna|buddha|astrolog\w*)\b",
     "math-science": r"\b(math|equation|calculate|physics|chemistry|biology|probability|statistics|integral|derivative|quantum|gravity|energy)\b",
 }
-_COMPILED = {k: re.compile(v, re.I) for k, v in ROUTES.items()}
+_TRIGGER = re.compile(r"^<!--\s*triggers:\s*(.+?)\s*-->\s*\n", re.S)
+
+
+def _routes() -> dict[str, re.Pattern]:
+    """Built-in routes, plus any branch file that declares its own on its first line:
+    <!-- triggers: regex -->. Drop a new .md file into branches/ and it's live (a plugin)."""
+    routes = {k: re.compile(v, re.I) for k, v in ROUTES.items()}
+    for path in sorted((HERE / "branches").glob("*.md")):
+        m = _TRIGGER.match(path.read_text())
+        if m and path.stem not in routes:
+            try:
+                routes[path.stem] = re.compile(m.group(1), re.I)
+            except re.error:
+                pass  # a broken trigger in a plugin never breaks the router
+    return routes
 
 
 def _text(content) -> str:
@@ -45,7 +59,7 @@ def pick_branches(messages: list[dict]) -> list[str]:
     users = [_text(m.get("content")) for m in messages if m.get("role") == "user"]
     recent = " ".join(users[-2:])
     hits = []
-    for name, rx in _COMPILED.items():
+    for name, rx in _routes().items():
         n = len(rx.findall(recent))
         if n:
             hits.append((name in ("prediction", "automate") and ("@axrlen" in recent or "/automate" in recent), n, name))
@@ -54,8 +68,10 @@ def pick_branches(messages: list[dict]) -> list[str]:
 
 
 def load(name: str) -> str:
+    if name != "core" and not re.fullmatch(r"[a-z0-9_-]+", name):
+        raise ValueError(f"bad branch name {name!r}")
     path = HERE / ("core.md" if name == "core" else f"branches/{name}.md")
-    return path.read_text().strip()
+    return _TRIGGER.sub("", path.read_text(), count=1).strip()
 
 
 def system_prompt(messages: list[dict] | None = None, branches: list[str] | None = None) -> str:
