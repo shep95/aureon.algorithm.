@@ -4,3 +4,4 @@ dist/
 base/
 __pycache__/
 .pytest_cache/
+!model/aureon-imatrix.gguf
