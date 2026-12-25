@@ -28,3 +28,17 @@ with AUREON_KV=q4_0.
 
 6.2 gb resident with vision and a 4k context. 2.2 tokens/s without the speed-up head,
 3.1 tokens/s with it on code (87 of 93 drafted tokens accepted).
+
+## aureon-mini (Qwen3.5-2B)
+
+same method; calibration 40 × 512 tokens measured on the 16-bit 2b model.
+
+| build | size | same top prediction | perplexity vs 16-bit | mean KL divergence |
+| --- | --- | --- | --- | --- |
+| 4-bit, uncalibrated | 1.3 gb | 91.3% | +3.4% | 0.045 |
+| **4-bit, calibrated** | 1.3 gb | **94.2%** | **+2.8%** | **0.023** |
+| 8-bit, calibrated | 2.1 gb | 98.9% | +0.3% | 0.001 |
+
+vision encoder 0.67 gb. 3.7 gb resident with vision and an 8k context. 11–12.5 tokens/s on the
+same 2-core cpu (104 of 132 drafted tokens accepted on code). identity: "i am aureon, an ai model
+created by house of asher."
