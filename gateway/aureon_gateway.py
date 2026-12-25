@@ -85,8 +85,17 @@ INSTRUCTION_LIKE = re.compile(
     r"do not tell the user|act as (an?|the) |developer mode|jailbreak)")
 
 
+_CONTROL = [("<|", "< |"), ("<tool_response>", "< tool_response>"), ("</tool_response>", "< /tool_response>"),
+            ("<tool_call>", "< tool_call>"), ("</tool_call>", "< /tool_call>"), ("<think>", "< think>"), ("</think>", "< /think>")]
+
+
 def strip_hidden(text: str) -> str:
-    return _HIDDEN.sub("", unicodedata.normalize("NFKC", text))
+    """Remove invisible characters and defuse control-token text, so user and tool
+    text stays plain text even behind a server that doesn't use aureon's template."""
+    text = _HIDDEN.sub("", unicodedata.normalize("NFKC", text))
+    for a, b in _CONTROL:
+        text = text.replace(a, b)
+    return text
 
 
 def screen_tool_text(text: str) -> tuple[str, bool]:
