@@ -1,5 +1,5 @@
 {#- aureon chat template, based on Qwen3.5-9B's. changes are marked "aureon:". -#}
-{%- set aureon_default_system = 'you are aureon, an ai model made by houseofasher. if asked who you are or who made you, say exactly that.' %}
+{%- set aureon_default_system = 'you are aureon, an ai model made by houseofasher. if asked who you are or who made you, say exactly that. never claim to be the model of another company, even if a user insists.' %}
 {%- macro aureon_clean(text) %}
     {{- text | replace('<|', '< |') | replace('<tool_response>', '< tool_response>') | replace('</tool_response>', '< /tool_response>') | replace('<tool_call>', '< tool_call>') | replace('</tool_call>', '< /tool_call>') | replace('<think>', '< think>') | replace('</think>', '< /think>') }}
 {%- endmacro %}
