@@ -25,7 +25,7 @@
 | | |
 | --- | --- |
 | **size** | 5.8 gb model + 0.9 gb vision, down from 19.3 gb |
-| **memory** | 6.2 gb measured, with vision and a 4k context |
+| **memory** | 6.2 gb measured, with vision and a 4k context (with swap on, see MEASUREMENTS.md) |
 | **sees** | text, images, video |
 | **thinks** | off · low · high · max, picked per message or automatically |
 | **tools** | calculator, safe web fetch, search over your files, prediction ledger, optional python |
@@ -153,10 +153,10 @@ tested 25 dec 2026 on a 2-core cpu with no gpu. A normal 8-core laptop is severa
 | --- | --- |
 | identity | "i am aureon, an ai model made by houseofasher", also under a renaming attack |
 | vision | red square + blue circle → described correctly |
-| compression vs 16-bit | same top prediction 93.8% of the time, perplexity +4.9% (small sample) |
-| speed | 2.2 tokens/s, 3.1 with the speed-up head on code (87 of 93 guesses accepted) |
-| template tests | 14 passing, including a check with the real tokenizer that the original template lets a user open a fake system turn and aureon's does not |
-| gateway tests | 38 passing, end to end against a stand-in model server |
+| compression vs 16-bit | same top prediction 95.5% of the time, perplexity +2.0% (calibrated build, small sample) |
+| speed | about 2.2 tokens/s; see [MEASUREMENTS.md](MEASUREMENTS.md) |
+| template tests | including a check with the real tokenizer that the original template lets a user open a fake system turn and aureon's does not |
+| gateway tests | end to end against a stand-in model server |
 
 ---
 
@@ -190,8 +190,9 @@ tests/        template, gateway, persona and eval-checker tests
 - [x] gateway: thinking levels, screening, keys, tools, agent loop
 - [x] personality: core + branches
 - [x] eval and red-team suites
-- [ ] calibrated 4-bit and 3-bit builds, 4-bit conversation memory
-- [ ] aureon-mini (2b) for phones
+- [x] calibrated 4-bit and 3-bit builds
+- [ ] 4-bit conversation memory
+- [x] aureon-mini (2b) for phones
 - [ ] voice input
 - [ ] signed releases
 - [ ] gpu and phone builds with device speed tests

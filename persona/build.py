@@ -23,11 +23,11 @@ MAX_BRANCHES = 3
 ROUTES = {
     "prediction": r"@axrlen|\b(predict|prediction|forecast|outcome|will .* (win|happen|rise|fall)|future of|odds)\b",
     "automate": r"(^|\s)/automate\b|\b(automate|run (it|this) end to end|do all (the )?tasks)\b",
-    "security": r"\b(secur|vulnerab|exploit|pentest|red[- ]?team|hack|attack|malware|phish|xss|sql injection|csrf|cve|threat|auth(entication|orization)?|encrypt|firewall|scan)\w*",
+    "security": r"\b(secur|vulnerab|exploit|pentest|red[- ]?team|hack(?!athon)|attack|malware|phish|xss|sql injection|csrf|cve|threat|auth(entication|orization)?|encrypt|firewall|scan)\w*",
     "software": r"\b(code|coding|bug|debug|function|api|backend|frontend|deploy|refactor|repo|python|javascript|typescript|rust|react|sql|server|database|compile|test(s|ing)?)\b|```",
     "design": r"\b(design|ui|ux|layout|colou?r|font|typograph|animation|motion|logo|aesthetic|theme|landing page|mockup|figma)\w*",
     "research": r"\b(research|sources?|study|studies|paper|evidence|history of|compare|investigate|look up|news|propaganda)\b",
-    "spiritual": r"\b(god|father|scripture|bible|quran|gita|veda|vedic|spiritual|soul|karma|dharma|religio\w*|prayer|vishnu|shiva|brahma|allah|jesus|krishna|buddha|astrolog\w*)\b",
+    "spiritual": r"\b(god|scripture|bible|quran|gita|veda|vedic|spiritual|soul|karma|dharma|religio\w*|prayer|vishnu|shiva|brahma|allah|jesus|krishna|buddha|astrolog\w*)\b",
     "math-science": r"\b(math|equation|calculate|physics|chemistry|biology|probability|statistics|integral|derivative|quantum|gravity|energy)\b",
 }
 _TRIGGER = re.compile(r"^<!--\s*triggers:\s*(.+?)\s*-->\s*\n", re.S)

@@ -1,0 +1,175 @@
+1||prior belief;new evidence;likelihood of evidence under each belief;multiply prior by likelihood;normalise;updated belief
+2||data points;choose line or curve form;measure squared gaps;solve for smallest total;best-fit line
+3||starting guess;compute slope of error;step downhill;?slope near zero>2;tuned parameters
+4|2|table of measurements;centre the data;compute covariance;find directions of most variance;project onto top few;compressed data
+5||current state;look up transition odds;draw next state;?enough steps>2;sequence of states
+6||game position;expand possible moves;score the end positions;pick worst case on opponent turns;pick best case on own turns;chosen move
+7|2|labelled examples;average each class;measure spread within classes;find most separating axis;class boundary
+8||binary inputs;weighted sum;compare with threshold;fire or stay quiet
+9|5|problem with uncertainty;draw random sample;evaluate outcome;?enough samples>2;average the outcomes;estimate
+10|8|two connected units;present activity;did both fire together;raise link strength;adapted network
+11|3|initial guess;take noisy measurement;correct guess by small step;shrink step size;?settled>2;estimate
+12||new item;measure distance to all examples;take k closest;majority vote;predicted class
+13|9,5|current sample;propose nearby move;compare probabilities;accept or reject by chance rule;?enough samples>2;samples from target
+14||theorem to prove;work backward from goal;apply substitution or inference rule;?matches an axiom>2;proof
+15|6|game tree;search depth first;track best for each side;?all useful branches searched>2;same move as minimax, fewer nodes
+16||large problem;split into overlapping subproblems;solve smallest first;store each answer;?all needed parts solved>3;combined solution
+17||unlabelled points;place k centres;assign each point to nearest;move centres to averages;?centres stopped moving>3;clusters
+18|8,10|labelled example;weighted sum and threshold;compare with truth;shift weights toward correction;?all examples right>1;linear classifier
+19|2,3|labelled data;weighted sum of features;squash into probability;measure log loss;adjust weights downhill;?loss stable>2;probability model
+20|6|board position;search ahead;score leaves with features;play game;tune feature weights;?stopped improving>1;stronger player
+21||start and goal;find biggest difference;choose operator that reduces it;set subgoal if operator blocked;?goal reached>2;action sequence
+22|16|graph and start;set distances to infinity;visit closest unvisited node;relax its neighbours;?all nodes visited>3;shortest paths
+23|2,1|previous state estimate;predict next state;take sensor reading;weigh prediction against reading;update estimate and uncertainty;?no more readings>2;tracked state
+24|16,5|initial policy;evaluate value of each state;improve action in each state;?policy unchanged>2;optimal policy
+25|7|two labelled classes;find points nearest the gap;maximise margin width;boundary defined by support points
+26|14|statements as clauses;add negation of goal;pick two clauses;cancel opposite terms;?empty clause reached>3;statement proved
+27||crisp reading;convert to degrees of membership;fire graded rules;combine rule outputs;convert to single action
+28|14,21|mass spectrum and formula;generate candidate structures;prune with chemistry rules;predict spectra;compare with observed;ranked structures
+29||typed sentence;scan for keywords;match decomposition pattern;reassemble into reply;response
+30|16,5|observed sequence;score first hidden states;extend best path to each state;?sequence finished>3;trace back pointers;most likely hidden path
+31|22|start and goal;queue start node;expand lowest cost plus estimate;add neighbours;?goal expanded>3;shortest path
+32|21|english command;parse grammar;check against block world;plan moves;execute and update world;reply
+33|30|observation sequences;guess model probabilities;compute forward and backward odds;re-estimate probabilities;?likelihood stopped rising>3;trained hidden model
+34|21|initial facts and goal;pick unmet goal;choose action that adds it;satisfy its preconditions;apply adds and deletes;?goal holds>2;plan
+35||document collection;count term in document;count documents holding term;multiply frequency by rarity;ranked terms
+36|26|patient findings;select relevant rules;ask for missing facts;combine certainty factors;?enough certainty>2;suggested diagnosis
+37|9|random population;score fitness;select parents;cross over and mutate;?good enough>2;best solution
+38||data with hidden parts;guess parameters;estimate hidden values;re-fit parameters;?converged>3;fitted model
+39|8|input image;detect local features;pool nearby responses;repeat in deeper layers;recognised pattern
+40|36|customer order;match configuration rules;add required component;check conflicts;?order complete>2;full configuration
+41|10,8|stored patterns as weights;present partial pattern;update one unit;?state stable>3;recalled memory
+42|10,17|data vectors;find best matching map node;pull it and neighbours closer;shrink neighbourhood;?map settled>2;topographic map
+43|13|initial solution and high temperature;propose change;accept if better, sometimes if worse;cool temperature;?cold>2;near-best solution
+44||labelled data;try every split;choose purest split;?leaf small or pure>2;prune weak branches;decision tree
+45|41,43|visible data;sample unit states with noise;compare data and free phases;adjust weights;?statistics match>2;probability model
+46|1|variables and causal links;fill conditional tables;enter evidence;propagate probabilities;updated beliefs
+47|3,18|training example;forward pass;measure error;send error back layer by layer;update weights;?error low>2;trained network
+48|44|labelled data;measure information gain per attribute;split on best;?node pure>2;tree
+49|45|visible data;sample hidden units;rebuild visible units;update by difference;?reconstruction good>2;learned features
+50|24,20|current state value;act and observe reward;compare with next state estimate;nudge value by the gap;?episode over>2;value function
+51|50|state;choose action, sometimes explore;observe reward and next state;update action value using best next;?episode over>2;action values
+52|39,47|digit image;convolve with learned filters;downsample;repeat;classify;digit
+53|47|sequence item;combine with saved context;predict next item;save hidden state as context;?sequence done>1;sequence model
+54|18|weak learner theory;train simple rule;find examples it misses;train next rule on them;?strong enough>3;combined vote
+55|47|input;gate scores the experts;experts answer;blend by gate weights;output
+56|50,3|policy;sample actions for an episode;compute return;raise odds of rewarded actions;?policy good>2;learned policy
+57|25|data not separable;apply kernel similarity;maximise margin in feature space;curved boundary
+58|50,47|board state;network estimates win odds;play best move against itself;update by temporal difference;?enough games>2;strong player
+59|48|mixed data;compute gain ratio;split, handling numbers and gaps;?node done>2;prune by estimated error;tree
+60|54|weighted examples;train weak learner;score its error;upweight mistakes;?all rounds done>2;weighted vote
+61|25,57|overlapping classes;allow slack for violations;set penalty strength;maximise margin minus penalty;tolerant boundary
+62|37|swarm with random velocities;evaluate each position;remember personal and group bests;update velocities;?converged>2;best position
+63|44|data;give each tree a random feature subset;grow trees;?enough trees>2;vote;prediction
+64|2|many variables;fit with penalty on weight size;shrink weak weights to zero;sparse model
+65|62|graph and ants;ants build routes by pheromone;score routes;evaporate and reinforce trails;?routes stable>2;good route
+66|53,47|sequence step;forget gate drops old memory;input gate writes new;cell state carries forward;output gate emits;?sequence done>1;sequence output
+67|15|chess position;parallel alpha-beta search;extend forcing lines;hardware evaluation;choose move;move
+68|5|web link graph;give pages equal rank;pass rank along links;add random jump;?ranks stable>3;ranked pages
+69||image;find extrema across scales;keep stable keypoints;assign orientation;describe gradients;match features
+70|54,3|data;start with constant guess;compute residual gradient;fit small tree to it;add scaled tree;?loss stopped falling>3;ensemble
+71|63,44|data;bootstrap a sample;grow tree with random features per split;?enough trees>2;vote or average;prediction
+72|5,19|labelled sequences;define features over neighbours;score whole label path;adjust weights;?likelihood stable>3;best label sequence
+73|37,8|minimal networks;evaluate fitness;group into species;mutate weights and add nodes;cross over;?solved>2;evolved network
+74|38,46|documents;assign random topics to words;reassign each word by odds;?stable>3;topic mixtures
+75|47,5|word window;look up word vectors;hidden layer;predict next word;backpropagate error;?all text seen>1;language model
+76|9,15|current position;select promising node;expand one child;simulate to end;back up result;?time remains>2;most visited move
+77|49,47|unlabelled data;train first layer as restricted boltzmann;stack next layer;?all layers trained>2;fine tune by backpropagation;deep network
+78|66|audio frames;network outputs symbol odds with blank;sum all valid alignments;compute loss;train;text without timing labels
+79|36,35|question;parse clue;generate many candidates;gather evidence per candidate;score and merge;answer with confidence
+80|29,33|spoken request;speech to text;detect intent;call service;spoken reply
+81|47|training batch;randomly silence units;forward and backward pass;?all batches done>1;full network used at test;robust model
+82|52,81|photo;stacked convolutions with relu;pooling;dense layers with dropout;softmax over classes;label
+83|75|large text;pick word and neighbours;predict context from word;push false pairs apart;?all text seen>2;word vectors
+84|47,38|data;encode to mean and spread;sample latent code;decode;penalise error and odd codes;?loss stable>2;generator
+85|51,82|screen frames;network scores each action;act and store experience;replay random batch;update toward target network;?policy good enough>2;game policy
+86|47|random noise;generator makes fake;discriminator judges real or fake;update discriminator;update generator;?fakes convincing>1;generator
+87|66|source sequence;encoder reads to a vector;decoder emits next token;?end token>3;target sequence
+88|87|encoder states;compare decoder query to each;softmax into weights;weighted context;next output
+89|83,35|text corpus;count word co-occurrences;fit vectors to log counts;word vectors
+90|3,11|gradient;update running mean;update running square;correct bias;scale step per weight;new weights
+91|47|layer outputs for a batch;subtract mean;divide by spread;apply learned scale and shift;stable activations
+92|82,91|input;convolution block;add input back by skip;?all blocks applied>2;classify;label
+93|92,52|image;shrink while adding features;grow back up;join matching detail by skips;label each pixel;mask
+94|13,84|data;add noise in many steps;train network to reverse a step;start from pure noise;remove noise;?clean>5;new sample
+95|82|image;one network pass;grid predicts boxes and classes;remove overlapping duplicates;detected objects
+96|47|large teacher model;run on training inputs;soften its output odds;train small student to match;compact model
+97|76,85|go position;policy network proposes moves;value network judges positions;tree search combines both;play move;?game over>1;result
+98|52|past audio samples;dilated causal convolutions;predict next sample;?audio long enough>2;waveform
+99|70|data;use first and second derivatives;find splits in parallel;penalise tree complexity;add tree;?stopped improving>2;fast ensemble
+100|91|one example through layer;mean across its features;rescale;learned gain and bias;stable activations
+101|88,100,92|tokens plus positions;self-attention across all tokens;add and normalise;feed forward;?all layers applied>2;next token odds
+102|55|input;router picks few experts;run only those;combine;output
+103|56|policy;collect experience;estimate advantage;update with clipped change;?enough iterations>2;stable policy
+104|56|two behaviour clips;person picks better;train reward model;optimise policy on it;?behaviour as wanted>1;aligned policy
+105|97|rules of game only;search guided by network;play itself;train on outcomes and search counts;?stopped improving>2;superhuman player
+106|101|unlabelled books;predict next word;pretrain transformer;add task head;fine tune;task model
+107|101|sentences;hide some words;read both directions;predict hidden words;fine tune for task;language understander
+108|106|web text;pretrain larger model;give a prompt;sample next token;?done>4;continuation
+109|101|any task;prefix task name;encode input text;decode output text;answer
+110|105|observations;encode to hidden state;learned model predicts reward and next state;search in imagined states;act and record;?enough play>1;planner
+111|108|huge text;pretrain;place examples in prompt;generate answer;no weight update needed
+112|101,35|question;search document index;fetch top passages;add them to prompt;generate grounded answer
+113|47|photos with camera positions;cast rays through scene;network gives colour and density;render pixel;compare and update;?sharp>2;new views
+114|94|clean image;add gaussian noise;network predicts the noise;train;denoise step by step from noise;new image
+115|101|image;cut into patches;embed with positions;transformer layers;classification token;label
+116|101|protein sequence;gather related sequences;refine pair relationships;structure module places atoms;?recycling finished>3;3d structure with confidence
+117|115,101|image and caption pairs;encode each separately;pull matching pairs together;push others apart;shared meaning space
+118|111,84|caption;turn image into tokens;model text then image tokens;generate image tokens;decode;picture
+119|101|frozen large model;add small low rank matrices;train only those;merge or swap adapters;adapted model
+120|111|code description;model generates code;run tests;?tests pass>2;working code
+121|111|hard question;prompt for steps;write reasoning;derive answer;answer with visible steps
+122|111,104|instructions;collect demonstrations;fine tune;rank outputs for reward model;optimise with ppo;instruction follower
+123|111|compute budget;train many size and data mixes;fit loss curves;pick balanced size and tokens;efficient model
+124|101|queries keys values;process in small blocks on chip;compute softmax as blocks stream;recompute in backward pass;same attention, faster
+125|114,117|prompt;encode text;start noise in compressed space;denoise guided by text;?all denoising steps done>4;decode to image
+126|101|audio;convert to spectrogram;encoder;decoder predicts text tokens;transcript
+127|121|task;think;choose action;observe result;?task solved>2;answer
+128|122,104|user message;include conversation history;generate reply;user responds;?conversation finished>2;finished conversation
+129|122|draft answer;critique against principles;revise;train on revisions;ai feedback rewards;principled model
+130|127|text corpus;propose tool calls;run them;keep calls that lower loss;fine tune;model that calls tools
+131|101,123|public text;pretrain efficient transformer;release weights;community fine tunes;local models
+132|128,115|text or images;multimodal transformer;reason over both;safety tuning;response
+133|128,129|long input and request;read in context;reason;draft;check against principles;response
+134|115|image and prompt point;encode image once;encode prompt;predict masks;object outline
+135|122,104|preference pairs;score chosen and rejected;raise chosen relative to rejected;?loss stable>2;preferred model
+136|119|large model;store weights in 4 bits;add adapters;train adapters;tuned model on small gpu
+137|113|photos;initial point cloud;place 3d gaussians;rasterise;compare;split or prune;?sharp>4;real-time scene
+138|66|sequence;selective state update;input decides what to keep;scan in linear time;output sequence
+139|132|text image audio video;shared tokens;one multimodal transformer;generate;response
+140|114,101|prompt;noise video in latent space;cut into spacetime patches;transformer denoises;?all denoising steps done>4;video
+141|116,114|molecule list;embed pairs;refine relations;diffusion places atoms;rank by confidence;complex structure
+142|121,104|hard problem;long internal reasoning;check steps;?answer holds>2;final answer
+143|133,127|task;take screenshot;decide click or keys;act on computer;?task done>2;result
+144|142,102|problem set;reinforcement rewards correct answers;model learns to reason;distil to smaller models;open reasoning model
+145|133,143|coding request;read the codebase;plan;edit files;run tests;?passing>4;change for review
+146|142,112|research question;plan searches;read sources;?gaps closed>2;cross check;cited report
+147|142,145|request;not published in detail: reasoning and tool use;check work;delivered output
+148|145,102|coding task;large expert mixture;generate code;test;patch
+149|102,131|request;route through expert mixture;reason or call tools;response
+150|126|audio stream;recognise speech;add punctuation and timing;transcript
+151|147|goal;inner design not published;plan and use tools;check;result
+152|140|description of mood;generate audio in compressed form;decode;music
+153|133,146|complex task;inner workings not published in detail;gather context;reason;act with tools;verify;response
+154|133,145|request;inner workings not published in detail;understand;use tools as needed;check;response
+155|151|partner request;approved access check;model inner design not published;response
+156|145,151|project description;write plan for approval;split into parts;build and test each;?all parts pass>4;human review;shipped project
+157|96,136|large capable model;distil;quantise;run on device;private local answers
+158|143|goal;read screen structure;act;verify change happened;?done>2;confirm before irreversible step;completed task
+159|139,126|live audio and video;stream in small chunks;understand while listening;speak;?call finished>2;conversation ends
+160|112,133|new experience;decide what is worth keeping;store with source and date;retrieve when relevant;user can edit or delete;remembered context
+161|110,139|demonstrations;extract steps and intent;practise in simulation;?matches expert>3;supervised real use;new skill
+162|140,137|description;build world model;generate scenes and characters;respond to player;?session over>4;saved world
+163|145,127|large goal;planner splits it;agents work in parallel;others check results;?results agree and are error free>3;merge;person approves
+164|160,133|learner question;probe current understanding;explain at that level;ask learner to try;?understood>3;next step
+165|163|business goals;propose actions;person approves the high impact ones;execute and log;?goals met>2;report results
+166|145,163|own codebase;scan for weaknesses;reproduce safely;write patch;?tests pass>4;human review and deploy
+167|141,94|target property;generate candidates;simulate and filter;lab synthesises;?works and safe>2;clinical or field testing
+168|163,167|hypothesis;design experiment;human safety approval;robot runs it;analyse;?hypothesis settled>2;recorded result
+169|142,26|conjecture;search proof strategies;formalise steps;?proof checker accepts>2;verified theorem
+170|95,23|sensors;perceive surroundings;predict others;plan path;control vehicle;?arrived>1;safe stop
+171|161,170|instruction;see the room;plan motions;move with force limits;?task done safely>2;report
+172|116,160|consented health data;find individual risks;suggest options;clinician decides;monitor response;adjusted care
+173|37,142|goals and limits;generate designs;simulate;?meets limits>2;engineer signs off;build files
+174|146,168|open question;review literature;form hypotheses;test;?answered>3;write up including failures;peer replication
+175|174,129|current model;propose improvement;train in sandbox;evaluate capability and safety;?passes and people approve>2;new generation
