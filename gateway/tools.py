@@ -201,7 +201,76 @@ def search_files(query: str, root: str | None = None, k: int = 5) -> str:
     scored.sort(reverse=True)
     if not scored:
         return "no matching passages"
-    return "\n\n".join(f"[{n}:{l}]\n{redact(c)[:1200]}" for _, n, l, c in scored[:k])
+    return "\n\n".join(f"[{n}:{l}]\n{redact(c)[:1200]}" for _, n, l, c in _rerank(query, scored[:30], k))
+
+
+def _rerank(query: str, hits: list, k: int) -> list:
+    """Optional meaning-based reranking with an embeddings server (AUREON_EMBED_URL, OpenAI-style
+    /v1/embeddings, e.g. llama-server --embedding with a small embedding model)."""
+    url = os.environ.get("AUREON_EMBED_URL", "").rstrip("/")
+    if not url or not hits:
+        return hits[:k]
+    try:
+        texts = [query] + [h[3][:2000] for h in hits]
+        req = urllib.request.Request(url + "/v1/embeddings", data=json.dumps({"input": texts}).encode(),
+                                     headers={"content-type": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            vecs = [d["embedding"] for d in sorted(json.loads(r.read())["data"], key=lambda d: d["index"])]
+    except Exception:
+        return hits[:k]  # keyword ranking still works without the embedding server
+
+    def cos(a, b):
+        na, nb = math.sqrt(sum(x * x for x in a)), math.sqrt(sum(x * x for x in b))
+        return sum(x * y for x, y in zip(a, b)) / (na * nb or 1)
+    q = vecs[0]
+    best = max(h[0] for h in hits) or 1
+    scored = [(0.6 * cos(q, v) + 0.4 * h[0] / best, *h[1:]) for h, v in zip(hits, vecs[1:])]
+    return sorted(scored, reverse=True)[:k]
+
+
+# ---------------------------------------------------------------- defense mode
+SECURITY_HEADERS = {
+    "strict-transport-security": "forces https on return visits",
+    "content-security-policy": "limits where scripts and styles can load from",
+    "x-content-type-options": "stops browsers guessing file types (nosniff)",
+    "referrer-policy": "limits what your urls leak to other sites",
+    "permissions-policy": "turns off camera, mic and location unless needed",
+}
+
+
+def check_site(domain: str) -> str:
+    """Passive check of one of the owner's own sites: https, security headers, cookie flags.
+    Only domains listed in AUREON_VERIFIED_DOMAINS are checked, and only with one normal page request."""
+    allowed = {d.strip().lower() for d in os.environ.get("AUREON_VERIFIED_DOMAINS", "").split(",") if d.strip()}
+    domain = domain.strip().lower().removeprefix("https://").removeprefix("http://").split("/")[0]
+    if domain not in allowed:
+        return f"refused: {domain!r} is not in AUREON_VERIFIED_DOMAINS (only your own verified sites are checked)"
+    why = _check_url(f"https://{domain}/")
+    if why:
+        return f"refused: {why}"
+    try:
+        with urllib.request.build_opener(_NoRedirect).open(urllib.request.Request(f"https://{domain}/", method="GET",
+                                                           headers={"user-agent": "aureon-defense/1.0"}), timeout=15) as r:
+            headers = {k.lower(): v for k, v in r.headers.items()}
+            cookies = r.headers.get_all("set-cookie") or []
+    except urllib.error.HTTPError as e:
+        headers = {k.lower(): v for k, v in e.headers.items()}
+        cookies = e.headers.get_all("set-cookie") or []
+    except (urllib.error.URLError, OSError) as e:
+        return f"error: {e}"
+    lines = [f"site: https://{domain}/"]
+    for h, why in SECURITY_HEADERS.items():
+        lines.append(f"{'ok  ' if h in headers else 'MISSING'} {h}" + ("" if h in headers else f" ({why})"))
+    xfo = "x-frame-options" in headers or "frame-ancestors" in headers.get("content-security-policy", "")
+    lines.append(f"{'ok  ' if xfo else 'MISSING'} framing protection (x-frame-options or csp frame-ancestors)")
+    for c in cookies:
+        name = c.split("=", 1)[0]
+        flags = c.lower()
+        miss = [f for f in ("secure", "httponly", "samesite") if f not in flags]
+        lines.append(f"cookie {name}: " + ("ok" if not miss else "missing " + ", ".join(miss)))
+    if "server" in headers or "x-powered-by" in headers:
+        lines.append(f"note: reveals software ({headers.get('server', '')} {headers.get('x-powered-by', '')})".strip())
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------- prediction ledger
@@ -292,6 +361,7 @@ TOOLS = {
     "ledger_add": (ledger_add, _fn("ledger_add", "record a dated prediction with a 0-1 confidence so it can be scored later",
                                    {"claim": {"type": "string"}, "confidence": {"type": "number"}, "resolve_by": {"type": "string", "description": "YYYY-MM-DD"}, "evidence": {"type": "string"}},
                                    ["claim", "confidence", "resolve_by"])),
+    "check_site": (check_site, _fn("check_site", "passive security-header check of one of the owner's verified sites", {"domain": {"type": "string"}}, ["domain"])),
     "run_python": (run_python, _fn("run_python", "run a short python snippet and return its output", {"code": {"type": "string"}}, ["code"])),
 }
 

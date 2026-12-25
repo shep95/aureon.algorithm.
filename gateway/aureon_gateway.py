@@ -21,6 +21,7 @@ What it adds on top of the model server:
   jobs             POST /v1/jobs runs an agent task in the background with milestones on disk
   board            POST /v1/board: a task board shared by every app using this gateway
   self-check       agent "verify": true runs the python in an answer and retries on failure
+  mcp              --mcp servers.json: tools from MCP servers, enabled per task with "mcp"
 
 Only the python standard library is used.
 """
@@ -238,8 +239,10 @@ AGENT_SYSTEM = ("you are aureon, an ai model made by houseofasher, working on a 
 
 
 def run_agent(upstream: str, goal: str, enabled: list[str], max_steps: int = 6, level: str = "low",
-              history: list[dict] | None = None, verify: bool = False, on_step=None) -> dict:
+              history: list[dict] | None = None, verify: bool = False, on_step=None, mcp=None) -> dict:
     schemas = [tools.TOOLS[n][1] for n in enabled if n in tools.TOOLS]
+    if mcp is not None and "mcp" in enabled:
+        schemas += mcp.schemas
     messages = [{"role": "system", "content": AGENT_SYSTEM}] + (history or []) + [{"role": "user", "content": goal}]
     steps = []
     for step in range(max_steps):
@@ -263,8 +266,13 @@ def run_agent(upstream: str, goal: str, enabled: list[str], max_steps: int = 6, 
         messages.append({"role": "assistant", "content": msg.get("content") or "", "tool_calls": calls})
         for c in calls[:4]:  # at most 4 tool calls per step
             name = c.get("function", {}).get("name", "")
-            result = tools.call_tool(name, c.get("function", {}).get("arguments", "{}")) if name in enabled \
-                else f"error: tool {name!r} is not enabled for this task"
+            args = c.get("function", {}).get("arguments", "{}")
+            if name.startswith("mcp__") and mcp is not None and "mcp" in enabled:
+                result = mcp.call(name, args)
+            elif name in enabled:
+                result = tools.call_tool(name, args)
+            else:
+                result = f"error: tool {name!r} is not enabled for this task"
             steps.append({"step": step + 1, "tool": name, "result": tools.redact(result)[:500]})
             if on_step:
                 on_step(steps[-1])
@@ -422,7 +430,7 @@ class Gateway(BaseHTTPRequestHandler):
                 enabled = [t for t in body.get("tools", ["calculate", "fetch_url", "search_files"]) if t in self.cfg["tools"]]
                 steps = max(1, min(int(body.get("max_steps", 6)), self.cfg["max_steps"]))
                 return self._send(200, run_agent(up, goal, enabled, steps, str(body.get("reasoning", "low")),
-                                                 verify=bool(body.get("verify"))))
+                                                 verify=bool(body.get("verify")), mcp=self.cfg.get("mcp")))
             if self.path == "/v1/jobs":
                 jobs = self.cfg.get("jobs")
                 if not jobs:
@@ -529,6 +537,7 @@ def main():
     ap.add_argument("--jobs-dir", help="folder for background jobs (enables /v1/jobs)")
     ap.add_argument("--board", help="file for the shared task board (enables /v1/board)")
     ap.add_argument("--sign-key", help="ed25519 key file for signing answers (created if missing)")
+    ap.add_argument("--mcp", help="json file listing MCP servers; their tools become available to the agent as 'mcp'")
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     keys = {k.strip() for k in os.environ.get("AUREON_GATEWAY_KEYS", "").split(",") if k.strip()}
@@ -544,10 +553,16 @@ def main():
                        board=features.Board(a.board) if a.board else None,
                        signer=features.Signer(a.sign_key) if a.sign_key else None,
                        strong=strong_upstream())
+    if a.mcp:
+        import mcp_client
+        Gateway.cfg["mcp"] = mcp_client.MCP(a.mcp).connect()
+        Gateway.cfg["tools"].add("mcp")
+        log.info("mcp tools: %s", ", ".join(Gateway.cfg["mcp"].tools))
     if a.jobs_dir:
         up = Gateway.cfg["upstream"]
         Gateway.cfg["jobs"] = features.Jobs(a.jobs_dir, lambda spec, on_step: run_agent(
-            up, spec["goal"], spec["tools"], spec["max_steps"], spec["reasoning"], verify=spec["verify"], on_step=on_step))
+            up, spec["goal"], spec["tools"], spec["max_steps"], spec["reasoning"], verify=spec["verify"], on_step=on_step,
+            mcp=Gateway.cfg.get("mcp")))
     srv = ThreadingHTTPServer((a.host, a.port), Gateway)
     srv.daemon_threads = True
     log.info("aureon gateway on %s:%s -> %s", a.host, a.port, a.upstream)
