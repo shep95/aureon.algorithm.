@@ -8,7 +8,7 @@
 #   aureon-9b-mmproj-f16.gguf vision encoder, kept at 16-bit
 #   SHA256SUMS
 #
-# Env: QUANTS="Q4_K_M Q8_0" to build more sizes, KEEP_BF16=1 to keep the
+# Env: QUANTS="Q4_K_M Q3_K_M" (default) or add Q5_K_M, Q6_K, Q8_0; IMATRIX=file to use another importance matrix, KEEP_BF16=1 to keep the
 # 18 GB intermediate file. Needs ~45 GB free disk and ~8 GB RAM. Run nothing
 # else heavy at the same time: the conversion alone can use most of 8 GB.
 set -euo pipefail
@@ -17,7 +17,7 @@ BASE="$(cd "${1:?base dir}" && pwd)"
 LLAMA="$(cd "${2:?llama.cpp dir}" && pwd)"
 OUT="$(mkdir -p "${3:-dist}" && cd "${3:-dist}" && pwd)"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-QUANTS="${QUANTS:-Q4_K_M}"
+QUANTS="${QUANTS:-Q4_K_M Q3_K_M}"
 
 (cd "$BASE" && sha256sum -c "$REPO/scripts/base.sha256")
 
@@ -35,9 +35,14 @@ BF16="$OUT/aureon-9b-bf16.gguf"
 [ -s "$BF16" ] || "${CONVERT[@]}" --outtype bf16 --outfile "$BF16"
 [ -s "$OUT/aureon-9b-mmproj-f16.gguf" ] || "${CONVERT[@]}" --mmproj --outtype f16 --outfile "$OUT/aureon-9b-mmproj-f16.gguf"
 
+# calibrated compression: the importance matrix (shipped in model/) tells the
+# quantizer which weights matter most. it measures, it doesn't train.
+IMATRIX="${IMATRIX:-$REPO/model/aureon-imatrix.gguf}"
+IMX=()
+[ -s "$IMATRIX" ] && IMX=(--imatrix "$IMATRIX")
 for q in $QUANTS; do
   dst="$OUT/aureon-9b-$q.gguf"
-  [ -s "$dst" ] || "$LLAMA/build/bin/llama-quantize" "$BF16" "$dst" "$q"
+  [ -s "$dst" ] || "$LLAMA/build/bin/llama-quantize" "${IMX[@]}" "$BF16" "$dst" "$q"
 done
 
 [ "${KEEP_BF16:-0}" = 1 ] || rm -f "$BF16"
