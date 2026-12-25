@@ -78,3 +78,10 @@ def test_branch_names_cannot_escape_folder():
     import pytest
     with pytest.raises(ValueError):
         build.load("../core")
+
+
+def test_lite_core_for_small_models():
+    lite = build.system_prompt([{"role": "user", "content": "debug my python and design the ui"}], lite=True)
+    assert lite.startswith("you are aureon") and len(lite.split()) < len(build.system_prompt([{"role": "user", "content": "debug my python and design the ui"}]).split())
+    assert "layers beneath" not in build.system_prompt([{"role": "user", "content": "hi"}], lite=True)
+    assert lite.count("branch") <= 1

@@ -74,8 +74,14 @@ def load(name: str) -> str:
     return _TRIGGER.sub("", path.read_text(), count=1).strip()
 
 
-def system_prompt(messages: list[dict] | None = None, branches: list[str] | None = None) -> str:
+LITE = False  # small models (aureon-mini): short core, at most one branch
+
+
+def system_prompt(messages: list[dict] | None = None, branches: list[str] | None = None, lite: bool | None = None) -> str:
+    lite = LITE if lite is None else lite
     chosen = branches if branches is not None else pick_branches(messages or [])
+    if lite:
+        return "\n\n".join([(HERE / "core-lite.md").read_text().strip()] + [load(b) for b in chosen[:1]])
     return "\n\n".join([load("core")] + [load(b) for b in chosen])
 
 
