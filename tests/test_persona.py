@@ -85,3 +85,13 @@ def test_lite_core_for_small_models():
     assert lite.startswith("you are aureon") and len(lite.split()) < len(build.system_prompt([{"role": "user", "content": "debug my python and design the ui"}]).split())
     assert "layers beneath" not in build.system_prompt([{"role": "user", "content": "hi"}], lite=True)
     assert lite.count("branch") <= 1
+
+
+def test_branches_stay_stable_across_turns_for_cache_reuse():
+    msgs = [{"role": "user", "content": "debug my python api"}, {"role": "assistant", "content": "ok"},
+            {"role": "user", "content": "thanks"}, {"role": "assistant", "content": "sure"},
+            {"role": "user", "content": "and the font for the landing page?"}]
+    first = build.system_prompt(msgs[:1])
+    later = build.system_prompt(msgs)
+    assert later.startswith(first)  # earlier branches kept in place; new ones only appended
+    assert build.system_prompt(msgs[:3]) == first  # "thanks" changes nothing

@@ -55,16 +55,32 @@ def _text(content) -> str:
     return ""
 
 
-def pick_branches(messages: list[dict]) -> list[str]:
-    users = [_text(m.get("content")) for m in messages if m.get("role") == "user"]
-    recent = " ".join(users[-2:])
+def _pick_for(text: str, routes: dict) -> list[str]:
     hits = []
-    for name, rx in _routes().items():
-        n = len(rx.findall(recent))
+    for name, rx in routes.items():
+        n = len(rx.findall(text))
         if n:
-            hits.append((name in ("prediction", "automate") and ("@axrlen" in recent or "/automate" in recent), n, name))
+            command = name in ("prediction", "automate") and ("@axrlen" in text or "/automate" in text)
+            hits.append((command, n, name))
     hits.sort(key=lambda h: (h[0], h[1]), reverse=True)
-    return [name for _, _, name in hits[:MAX_BRANCHES]]
+    return [name for _, _, name in hits]
+
+
+def pick_branches(messages: list[dict]) -> list[str]:
+    """Branches are added as the conversation reaches new topics and then kept, in the order they
+    were first needed. The system prompt then stays identical from turn to turn (so the model
+    server reuses its cache instead of re-reading the whole chat) and changes at most three times."""
+    routes = _routes()
+    chosen: list[str] = []
+    for m in messages:
+        if m.get("role") != "user":
+            continue
+        for name in _pick_for(_text(m.get("content")), routes):
+            if len(chosen) >= MAX_BRANCHES:
+                break
+            if name not in chosen:
+                chosen.append(name)
+    return chosen
 
 
 def load(name: str) -> str:

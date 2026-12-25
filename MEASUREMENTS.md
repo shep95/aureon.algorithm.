@@ -1,6 +1,6 @@
 # measurements
 
-all on a 2-core cpu without a gpu, 25 dec 2026, llama.cpp 5090ef2.
+all on a 2-core cpu without a gpu, 25 dec 2026. llama.cpp 5090ef2 unless noted; 1.2 numbers use 0376b39.
 
 ## compression quality
 
@@ -42,3 +42,32 @@ same method; calibration 40 × 512 tokens measured on the 16-bit 2b model.
 vision encoder 0.67 gb. 3.7 gb resident with vision and an 8k context. 11–12.5 tokens/s on the
 same 2-core cpu (104 of 132 drafted tokens accepted on code). identity: "i am aureon, an ai model
 created by house of asher."
+
+## speed settings (1.2, llama.cpp 0376b39, 9b 4-bit)
+
+| setting | prompt reading | writing |
+| --- | --- | --- |
+| baseline (repack on, flash attention on) | 21.2 tok/s | 2.48 tok/s |
+| repack off (weights stay pageable) | 24.1 tok/s | 2.04 tok/s |
+| flash attention off | 20.4–21.5 tok/s | 2.44–2.55 tok/s (no real difference) |
+
+mtp speed-up head, temperature 0, 96 tokens (writing speed, drafted tokens accepted):
+
+| guesses ahead | code | prose |
+| --- | --- | --- |
+| off | 2.40 | 2.45 |
+| 2 | 2.44 (55/79) | 2.24 (51/86) |
+| 3 | 2.34 (58/108) | 2.15 (54/119) |
+| 4 | 2.28 | 1.97 |
+| 6 | 1.93 | 1.58 |
+
+on two cores the head costs more than it saves, so serve.sh turns it on only with 8+ cores or
+a gpu. the 1.0 note of "3.1 tok/s with mtp" compared different prompts and is superseded.
+
+prompt cache: the personality (about 524 tokens) is read once (29.6 s here); later messages reuse it
+and read only the new words. branches are now kept stable through a conversation so the cached
+prompt isn't thrown away when the topic shifts.
+
+memory: with repack on, an 8 gb machine without swap ran out of memory loading vision; serve.sh now
+repacks only with 12 gb or more. measured with repack off: 1.9 gb in use plus 4.9 gb of reclaimable
+file cache.
