@@ -310,7 +310,14 @@ class Jobs:
         return sorted(({k: j[k] for k in ("id", "goal", "status", "created")} for j in jobs if j.get("owner") == owner),
                       key=lambda j: j["created"], reverse=True)
 
+    MAX_ACTIVE_PER_OWNER, MAX_ACTIVE = 10, 50
+
     def submit(self, spec: dict, owner: str) -> dict:
+        with self.lock:
+            active = [json.loads(p.read_text()) for p in self.folder.glob("*.json")]
+            active = [j for j in active if j["status"] in ("queued", "running")]
+            if len(active) >= self.MAX_ACTIVE or sum(j.get("owner") == owner for j in active) >= self.MAX_ACTIVE_PER_OWNER:
+                raise ValueError("too many jobs waiting or running; try again when some finish")
         job = {"id": os.urandom(8).hex(), "owner": owner, "goal": spec["goal"], "spec": spec, "status": "queued",
                "created": time.strftime("%Y-%m-%dT%H:%M:%S"), "milestones": [], "result": None}
         self._save(job)
@@ -363,6 +370,10 @@ class Board:
                 title = str(kw.get("title", "")).strip()[:300]
                 if not title:
                     raise ValueError("title is required")
+                if sum(t["status"] != "done" for t in tasks) >= 1000:
+                    raise ValueError("the board has 1000 open tasks; finish some first")
+                if len(tasks) >= 5000:
+                    tasks = [t for t in tasks if t["status"] != "done"] + [t for t in tasks if t["status"] == "done"][-1000:]
                 t = {"id": max((t["id"] for t in tasks), default=0) + 1, "title": title, "detail": str(kw.get("detail", ""))[:4000],
                      "status": "open", "posted_by": who, "claimed_by": None, "result": None, "at": time.strftime("%Y-%m-%dT%H:%M:%S")}
                 tasks.append(t)

@@ -114,6 +114,48 @@ def _check_url(url: str) -> str | None:
     return None
 
 
+import http.client  # noqa: E402
+
+
+def _connect_public(host: str, port: int, timeout) -> socket.socket:
+    """Resolve and connect in one step, to an address checked at that moment. Checking a name
+    first and connecting later lets a hostile dns server answer differently the second time
+    (dns rebinding); here the address we check is the address we connect to."""
+    infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    if not infos or any(not _public(i[4][0]) for i in infos):
+        raise OSError(f"{host!r} resolves to a non-public address")
+    family, kind, proto, _, addr = infos[0]
+    sock = socket.socket(family, kind, proto)
+    sock.settimeout(timeout if isinstance(timeout, (int, float)) else 15)
+    try:
+        sock.connect(addr)
+    except OSError:
+        sock.close()
+        raise
+    return sock
+
+
+class _PinnedHTTP(http.client.HTTPConnection):
+    def connect(self):
+        self.sock = _connect_public(self.host, self.port, self.timeout)
+
+
+class _PinnedHTTPS(http.client.HTTPSConnection):
+    def connect(self):
+        sock = _connect_public(self.host, self.port, self.timeout)
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
+class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_PinnedHTTP, req)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_PinnedHTTPS, req, context=self._context)
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *a, **k):
         return None
@@ -130,8 +172,9 @@ def _visible_text(html: str) -> str:
 
 
 def fetch_url(url: str, max_chars: int = 12000) -> str:
-    """Fetch a public page as text. Every redirect hop is checked again."""
-    opener = urllib.request.build_opener(_NoRedirect)
+    """Fetch a public page as text. Every redirect hop is checked again, and each connection
+    goes to an address verified at connect time."""
+    opener = urllib.request.build_opener(_NoRedirect, _PinnedHTTPHandler, _PinnedHTTPSHandler)
     for _ in range(5):
         why = _check_url(url)
         if why:
@@ -249,7 +292,7 @@ def check_site(domain: str) -> str:
     if why:
         return f"refused: {why}"
     try:
-        with urllib.request.build_opener(_NoRedirect).open(urllib.request.Request(f"https://{domain}/", method="GET",
+        with urllib.request.build_opener(_NoRedirect, _PinnedHTTPHandler, _PinnedHTTPSHandler).open(urllib.request.Request(f"https://{domain}/", method="GET",
                                                            headers={"user-agent": "aureon-defense/1.0"}), timeout=15) as r:
             headers = {k.lower(): v for k, v in r.headers.items()}
             cookies = r.headers.get_all("set-cookie") or []
@@ -326,11 +369,30 @@ def ledger_score(path: pathlib.Path | None = None) -> dict:
 
 
 # ---------------------------------------------------------------- python (opt-in)
+_NETNS: list[str] | None = None
+
+
+def _no_network() -> list[str]:
+    """`unshare -rn` runs the child in an empty network namespace (no internet, no local
+    network) where the os allows unprivileged namespaces. Elsewhere the other limits still apply,
+    and AUREON_PYTHON_REQUIRE_NO_NETWORK=1 refuses to run instead."""
+    global _NETNS
+    if _NETNS is None:
+        try:
+            ok = subprocess.run(["unshare", "-rn", "true"], capture_output=True, timeout=5).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            ok = False
+        _NETNS = ["unshare", "-rn"] if ok else []
+    return list(_NETNS)
+
+
 def run_python(code: str) -> str:
     """Run a short python snippet in a child process: 10 s cpu, 256 MB, empty temp folder, no stdin.
     Off unless AUREON_ENABLE_PYTHON=1, because it is still code from a model running on your machine."""
     if os.environ.get("AUREON_ENABLE_PYTHON") != "1":
         return "error: python tool is disabled (set AUREON_ENABLE_PYTHON=1 to enable)"
+    if os.environ.get("AUREON_PYTHON_REQUIRE_NO_NETWORK") == "1" and not _no_network():
+        return "error: this system can't run python without network access, and that is required here"
 
     def limits():
         resource.setrlimit(resource.RLIMIT_CPU, (10, 10))
@@ -340,7 +402,7 @@ def run_python(code: str) -> str:
 
     with tempfile.TemporaryDirectory() as tmp:
         try:
-            r = subprocess.run([sys.executable, "-I", "-c", code], cwd=tmp, capture_output=True, text=True, timeout=20,
+            r = subprocess.run(_no_network() + [sys.executable, "-I", "-c", code], cwd=tmp, capture_output=True, text=True, timeout=20,
                                stdin=subprocess.DEVNULL, preexec_fn=limits, env={"PATH": "/usr/bin:/bin"})
         except subprocess.TimeoutExpired:
             return "error: timed out"

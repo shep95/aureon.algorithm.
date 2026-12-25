@@ -54,7 +54,15 @@ case "$HOST" in
       exit 1
     fi ;;
 esac
-# the key goes through the environment, not the command line, so it never shows in `ps`
-[ -n "${AUREON_API_KEY:-}" ] && export LLAMA_API_KEY="$AUREON_API_KEY"
+# llama-server answers any web page by default, so it always gets a key. without AUREON_API_KEY a
+# random one is made and saved where the gateway reads it (~/.config/aureon/upstream.key, owner-only).
+# the key goes through the environment, not the command line, so it never shows in `ps`.
+KEYFILE="${XDG_CONFIG_HOME:-$HOME/.config}/aureon/upstream.key"
+if [ -z "${AUREON_API_KEY:-}" ]; then
+  mkdir -p "$(dirname "$KEYFILE")"; chmod 700 "$(dirname "$KEYFILE")"
+  [ -s "$KEYFILE" ] || (umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$KEYFILE")
+  AUREON_API_KEY="$(cat "$KEYFILE")"
+fi
+export LLAMA_API_KEY="$AUREON_API_KEY"
 
 exec "$SERVER" "${args[@]}"

@@ -223,8 +223,18 @@ def key_ok(header: str | None, keys: set[str]) -> bool:
 
 
 # ---------------------------------------------------------------- upstream
+# the local model server's own key (llama-server --api-key), so other local programs
+# and web pages can't use it directly; set by scripts/serve.sh through AUREON_UPSTREAM_KEY
+UPSTREAM: dict = {"url": "", "headers": {}}
+
+
+def upstream_headers(url: str) -> dict:
+    return dict(UPSTREAM["headers"]) if UPSTREAM["url"] and url.startswith(UPSTREAM["url"]) else {}
+
+
 def post_json(url: str, body: dict, timeout: float = 600, retries: int = 2, headers: dict | None = None) -> dict:
     data = json.dumps(body).encode()
+    headers = {**upstream_headers(url), **(headers or {})}
     for attempt in range(retries + 1):
         try:
             req = urllib.request.Request(url, data=data, headers={"content-type": "application/json", **(headers or {})})
@@ -260,7 +270,7 @@ def run_agent(upstream: str, goal: str, enabled: list[str], max_steps: int = 6, 
         msg = reply["choices"][0]["message"]
         calls = msg.get("tool_calls") or []
         if not calls:
-            answer = msg.get("content") or ""
+            answer, _ = guard_output(msg.get("content") or "", secrets_in(messages))
             if verify and "run_python" in enabled:
                 ok, out = features.self_check_code(answer, tools.run_python)
                 steps.append({"step": step + 1, "tool": "self_check", "result": ("passed" if ok else "failed: ") + ("" if ok else out[-300:])})
@@ -394,9 +404,38 @@ def chat_pipeline(cfg: dict, body: dict, user: str) -> dict:
 
 # ---------------------------------------------------------------- http
 class Gateway(BaseHTTPRequestHandler):
-    server_version = "aureon-gateway/1.0"
+    server_version = "aureon-gateway"
+    sys_version = ""
     protocol_version = "HTTP/1.1"
+    timeout = 120  # a client that stops sending is dropped instead of holding a thread forever
     cfg: dict = {}
+
+    def _browser_ok(self) -> bool:
+        """Refuse requests a web page could forge against this machine.
+        Host must be one we serve (stops dns rebinding); a browser Origin must be allowed;
+        bodies must be json or multipart, which a page can't send cross-site without a preflight we never grant."""
+        host = (self.headers.get("host") or "").lower()
+        if self.cfg.get("hosts") and host not in self.cfg["hosts"]:
+            self._send(421, {"error": {"message": f"host {host!r} is not served here"}})
+            return False
+        origin = self.headers.get("origin")
+        if origin and origin not in self.cfg.get("origins", set()):
+            self._send(403, {"error": {"message": "requests from web pages are refused (set AUREON_ALLOWED_ORIGINS)"}})
+            return False
+        if self.command == "POST":
+            ctype = (self.headers.get("content-type") or "").split(";")[0].strip().lower()
+            want = ("multipart/form-data",) if self.path == "/v1/audio/transcriptions" else ("application/json",)
+            if ctype not in want:
+                self._send(415, {"error": {"message": f"content-type must be {want[0]}"}})
+                return False
+        return True
+
+    def _length(self) -> int | None:
+        try:
+            n = int(self.headers.get("content-length") or 0)
+        except ValueError:
+            n = -1
+        return n if n >= 0 else None
 
     def log_message(self, fmt, *args):
         log.info("%s %s", self.client_address[0], tools.redact(fmt % args))
@@ -413,7 +452,13 @@ class Gateway(BaseHTTPRequestHandler):
 
     def _guard(self) -> str | None:
         cfg = self.cfg
+        if not self._browser_ok():
+            return None
         if not key_ok(self.headers.get("authorization"), cfg["keys"]):
+            # wrong keys are rate limited per address, so keys can't be guessed quickly
+            if not cfg["limiter"].allow("fail:" + self.client_address[0]):
+                self._send(429, {"error": {"message": "too many failed attempts, slow down"}})
+                return None
             self._send(401, {"error": {"message": "missing or wrong api key"}})
             return None
         client = hashlib.sha256((self.headers.get("authorization") or self.client_address[0]).encode()).hexdigest()[:16]
@@ -423,7 +468,10 @@ class Gateway(BaseHTTPRequestHandler):
         return client
 
     def _body(self) -> dict | None:
-        n = int(self.headers.get("content-length") or 0)
+        n = self._length()
+        if n is None:
+            self._send(400, {"error": {"message": "bad content-length"}})
+            return None
         if n <= 0 or n > self.cfg["max_body"]:
             self._send(413 if n else 400, {"error": {"message": f"body must be 1..{self.cfg['max_body']} bytes"}})
             return None
@@ -432,17 +480,20 @@ class Gateway(BaseHTTPRequestHandler):
             if not isinstance(obj, dict):
                 raise ValueError
             return obj
-        except ValueError:
+        except (ValueError, RecursionError):  # RecursionError: absurdly nested json
             self._send(400, {"error": {"message": "body is not a json object"}})
             return None
 
     def do_GET(self):
+        if not self._browser_ok():
+            return
         if self.path == "/health":
             try:
-                with urllib.request.urlopen(self.cfg["upstream"] + "/health", timeout=5) as r:
+                req = urllib.request.Request(self.cfg["upstream"] + "/health", headers=upstream_headers(self.cfg["upstream"]))
+                with urllib.request.urlopen(req, timeout=5) as r:
                     up = json.loads(r.read())
             except Exception as e:  # report, don't crash
-                up = {"error": str(e)}
+                up = {"error": type(e).__name__}
             return self._send(200, {"gateway": "ok", "upstream": up})
         if self.path == "/v1/models":
             if not self._guard():
@@ -500,7 +551,7 @@ class Gateway(BaseHTTPRequestHandler):
                 return self._memory(body, user)
             if body.get("stream"):
                 upstream_body, info = prepare(body, self.cfg.get("persona"))
-                return self._stream(up, upstream_body)
+                return self._stream(up, upstream_body, secrets_in(upstream_body["messages"]))
             reply = chat_pipeline(self.cfg, body, user)
             info = reply["aureon"]
             log.info("chat level=%s max_tokens=%s flagged=%s", info["level"], info["max_tokens"], info["flagged_tool_results"])
@@ -534,7 +585,7 @@ class Gateway(BaseHTTPRequestHandler):
         text-to-speech through an OpenAI-compatible speech server (AUREON_TTS_URL)."""
         if not self._guard():
             return
-        n = int(self.headers.get("content-length") or 0)
+        n = self._length() or 0
         limit = 25 * 2**20
         if n <= 0 or n > limit:
             return self._send(413 if n else 400, {"error": {"message": "audio body must be 1 byte to 25 MB"}})
@@ -575,9 +626,12 @@ class Gateway(BaseHTTPRequestHandler):
             log.exception("audio failed")
             self._send(502, {"error": {"message": f"voice server unavailable: {type(e).__name__}"}})
 
-    def _stream(self, up: str, body: dict):
+    def _stream(self, up: str, body: dict, secrets: set[str] | None = None):
+        """Stream the reply, still passing it through the output guard: text is held back by
+        a few dozen characters so a secret split across chunks is caught before it is sent."""
         req = urllib.request.Request(up + "/v1/chat/completions", data=json.dumps(body).encode(),
-                                     headers={"content-type": "application/json"})
+                                     headers={"content-type": "application/json", **upstream_headers(up)})
+        guard = StreamGuard(secrets or set())
         with urllib.request.urlopen(req, timeout=600) as r:
             self.send_response(200)
             self.send_header("content-type", "text/event-stream")
@@ -585,9 +639,87 @@ class Gateway(BaseHTTPRequestHandler):
             self.send_header("connection", "close")
             self.end_headers()
             self.close_connection = True
-            for line in r:
-                self.wfile.write(line)
-                self.wfile.flush()
+            for raw in r:
+                for out in guard.feed(raw):
+                    self.wfile.write(out)
+                    self.wfile.flush()
+            for out in guard.close():
+                self.wfile.write(out)
+            self.wfile.flush()
+
+
+class StreamGuard:
+    """Rewrites a server-sent-event stream so content deltas pass through guard_output."""
+
+    HOLD = 80  # longer than any key shape we mask
+
+    def __init__(self, secrets: set[str]):
+        self.secrets = secrets
+        self.hold = max([self.HOLD] + [len(x) for x in secrets])
+        self.pending = ""   # content not yet sent
+        self.template = None  # last content chunk, reused to emit held-back text
+
+    def _event(self, text: str) -> bytes:
+        chunk = json.loads(json.dumps(self.template))
+        chunk["choices"][0]["delta"] = {"content": text}
+        return b"data: " + json.dumps(chunk).encode() + b"\n\n"
+
+    def feed(self, raw: bytes) -> list[bytes]:
+        line = raw.decode("utf-8", "replace").strip()
+        if not line.startswith("data:"):
+            return [raw] if line else []
+        data = line[5:].strip()
+        if data == "[DONE]":
+            return self.close() + [b"data: [DONE]\n\n"]
+        try:
+            chunk = json.loads(data)
+            delta = chunk["choices"][0].get("delta", {})
+        except (ValueError, KeyError, IndexError, TypeError):
+            return [raw]
+        text = delta.get("content")
+        if not isinstance(text, str):
+            # tool calls, role, finish reason: flush what we hold first, keep order
+            return self.close() + [b"data: " + json.dumps(chunk).encode() + b"\n\n"]
+        self.template = chunk
+        self.pending += text
+        masked, _ = guard_output(self.pending, self.secrets)
+        if len(masked) <= self.hold:
+            self.pending = masked
+            return []
+        send, self.pending = masked[:-self.hold], masked[-self.hold:]
+        return [self._event(send)]
+
+    def close(self) -> list[bytes]:
+        if not self.pending or self.template is None:
+            return []
+        masked, _ = guard_output(self.pending, self.secrets)
+        self.pending = ""
+        return [self._event(masked)]
+
+
+class BoundedServer(ThreadingHTTPServer):
+    """At most `limit` requests at once; the rest get a quick 503 instead of piling up threads."""
+
+    daemon_threads = True
+
+    def __init__(self, addr, handler, limit: int = 32):
+        super().__init__(addr, handler)
+        self.slots = threading.BoundedSemaphore(limit)
+
+    def process_request(self, request, client_address):
+        if not self.slots.acquire(blocking=False):
+            try:
+                request.sendall(b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+            finally:
+                self.shutdown_request(request)
+            return
+        super().process_request(request, client_address)
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
 
 
 def strong_upstream() -> dict | None:
@@ -628,6 +760,7 @@ def main():
     ap.add_argument("--board", help="file for the shared task board (enables /v1/board)")
     ap.add_argument("--sign-key", help="ed25519 key file for signing answers (created if missing)")
     ap.add_argument("--mcp", help="json file listing MCP servers; their tools become available to the agent as 'mcp'")
+    ap.add_argument("--max-concurrent", type=int, default=32, help="requests handled at once; more get 503")
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     keys = {k.strip() for k in os.environ.get("AUREON_GATEWAY_KEYS", "").split(",") if k.strip()}
@@ -636,7 +769,16 @@ def main():
     vault = None
     if os.environ.get("AUREON_MEMORY_KEY"):
         vault = features.Vault(os.environ.get("AUREON_MEMORY_DIR", "aureon-memory"), os.environ["AUREON_MEMORY_KEY"])
+    UPSTREAM["url"] = a.upstream.rstrip("/")
+    keyfile = pathlib.Path(os.environ.get("XDG_CONFIG_HOME") or pathlib.Path.home() / ".config") / "aureon" / "upstream.key"
+    upkey = os.environ.get("AUREON_UPSTREAM_KEY") or (keyfile.read_text().strip() if keyfile.is_file() else "")
+    if upkey:  # written by scripts/serve.sh
+        UPSTREAM["headers"] = {"authorization": "Bearer " + upkey}
+    hosts = {f"{h}:{a.port}" for h in ("127.0.0.1", "localhost", "[::1]")} | {f"{a.host}:{a.port}"}
+    hosts |= {h.strip().lower() for h in os.environ.get("AUREON_ALLOWED_HOSTS", "").split(",") if h.strip()}
+    origins = {o.strip() for o in os.environ.get("AUREON_ALLOWED_ORIGINS", "").split(",") if o.strip()}
     Gateway.cfg = dict(upstream=a.upstream.rstrip("/"), keys=keys, limiter=RateLimiter(a.rate, a.burst),
+                       hosts=hosts, origins=origins,
                        max_body=a.max_body, max_steps=a.max_steps, tools=set(a.tools.split(",")),
                        persona=load_persona(a.persona), vault=vault,
                        compressor=features.Compressor(limit=a.compress_at) if a.compress_at else None,
@@ -653,8 +795,7 @@ def main():
         Gateway.cfg["jobs"] = features.Jobs(a.jobs_dir, lambda spec, on_step: run_agent(
             up, spec["goal"], spec["tools"], spec["max_steps"], spec["reasoning"], verify=spec["verify"], on_step=on_step,
             mcp=Gateway.cfg.get("mcp")))
-    srv = ThreadingHTTPServer((a.host, a.port), Gateway)
-    srv.daemon_threads = True
+    srv = BoundedServer((a.host, a.port), Gateway, a.max_concurrent)
     log.info("aureon gateway on %s:%s -> %s", a.host, a.port, a.upstream)
     srv.serve_forever()
 
