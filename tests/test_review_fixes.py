@@ -194,3 +194,9 @@ def test_a_stream_cut_off_by_the_model_says_so():
     finally:
         server.shutdown()
         model.shutdown()
+
+
+def test_thinking_never_takes_the_whole_reply():
+    for level, asked in (("low", 500), ("high", 300), ("max", 1000)):
+        body, _ = gw.prepare({"messages": [{"role": "user", "content": "hi"}], "reasoning": level, "max_tokens": asked})
+        assert 0 < body["reasoning_budget_tokens"] <= asked // 2

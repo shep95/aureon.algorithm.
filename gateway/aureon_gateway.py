@@ -203,10 +203,6 @@ def prepare(body: dict, persona=None) -> tuple[dict, dict]:
     kwargs = dict(body.get("chat_template_kwargs") or {})
     kwargs["enable_thinking"] = think
     body["chat_template_kwargs"] = kwargs
-    if think:
-        body["reasoning_budget_tokens"] = budget
-    else:
-        body.pop("reasoning_budget_tokens", None)
     asked = body.get("max_tokens") or body.get("max_completion_tokens") or default_max
     try:
         asked = int(asked)
@@ -214,6 +210,12 @@ def prepare(body: dict, persona=None) -> tuple[dict, dict]:
         raise ValueError("max_tokens must be a number") from None
     body["max_tokens"] = max(1, min(asked, cap))
     body.pop("max_completion_tokens", None)
+    if think:
+        # thinking shares max_tokens with the answer: always leave half for the answer
+        room = body["max_tokens"] // 2
+        body["reasoning_budget_tokens"] = room if budget < 0 or budget > room else budget
+    else:
+        body.pop("reasoning_budget_tokens", None)
     return body, {"level": level, "flagged_tool_results": flagged, "max_tokens": body["max_tokens"]}
 
 
