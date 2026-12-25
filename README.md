@@ -140,7 +140,7 @@ step budget runs out. At most four tool calls are allowed per step.
 scripts/fetch_base.sh base                       # pinned qwen3.5-9b, sha256-checked
 scripts/build.sh base /path/to/llama.cpp dist    # ~45 gb disk, ~8 gb memory, run it alone
 python3 eval/run_eval.py --url http://127.0.0.1:8080
-scripts/verify.sh dist
+AUREON_LOCAL_BUILD=1 scripts/verify.sh dist   # your own build; serve.sh takes the same variable
 ```
 
 ---
@@ -157,6 +157,22 @@ tested 25 dec 2026 on a 2-core cpu with no gpu. A normal 8-core laptop is severa
 | speed | about 2.2 tokens/s; see [MEASUREMENTS.md](MEASUREMENTS.md) |
 | template tests | including a check with the real tokenizer that the original template lets a user open a fake system turn and aureon's does not |
 | gateway tests | end to end against a stand-in model server |
+
+---
+
+## run it on your own machine only
+
+nothing aureon needs while running is hosted by anyone else. the model server and gateway
+listen on this machine, and the full test passes with the network switched off.
+
+```bash
+scripts/build_mini.sh /path/to/llama.cpp dist-mini
+AUREON_MODEL=mini AUREON_LOCAL_BUILD=1 scripts/selftest.sh dist-mini /path/to/llama-server --offline
+```
+
+you need the internet once, to get llama.cpp and the base model. keep your own copies and set
+`AUREON_BASE_URL` to build without hugging face. tools that read the web (`fetch_url`,
+`check_site`, feeds, mcp servers) only reach out when you use or configure them.
 
 ---
 

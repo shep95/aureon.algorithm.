@@ -10,7 +10,8 @@ LLAMA="$(cd "${1:?llama.cpp dir}" && pwd)"
 OUT="$(mkdir -p "${2:-dist-mini}" && cd "${2:-dist-mini}" && pwd)"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 REV="15852e8c16360a2fea060d615a32b45270f8a8fc"   # Qwen/Qwen3.5-2B main, 2026-12-25
-URL="https://huggingface.co/Qwen/Qwen3.5-2B/resolve/$REV"
+# AUREON_BASE_URL points at your own copy of these files; the weights are still checksum-checked
+URL="${AUREON_BASE_URL:-https://huggingface.co/Qwen/Qwen3.5-2B/resolve/$REV}"
 HF="$OUT/.hf"; mkdir -p "$HF"
 for f in LICENSE model.safetensors.index.json tokenizer.json model.safetensors-00001-of-00001.safetensors; do
   grep -q " $f\$" "$REPO/scripts/base-mini.sha256" && (cd "$HF" && grep " $f\$" "$REPO/scripts/base-mini.sha256" | sha256 -c - >/dev/null 2>&1) || curl -fL --retry 10 --retry-all-errors -C - -o "$HF/$f" "$URL/$f"

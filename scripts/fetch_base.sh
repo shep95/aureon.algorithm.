@@ -9,7 +9,8 @@ sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else sh
 
 DEST="${1:-base}"
 REV="c202236235762e1c871ad0ccb60c8ee5ba337b9a"   # Qwen/Qwen3.5-9B main, 2026-12-25
-URL="https://huggingface.co/Qwen/Qwen3.5-9B/resolve/${REV}"
+# AUREON_BASE_URL points at your own copy of these files; the large ones are still checksum-checked
+URL="${AUREON_BASE_URL:-https://huggingface.co/Qwen/Qwen3.5-9B/resolve/${REV}}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
 mkdir -p "$DEST"

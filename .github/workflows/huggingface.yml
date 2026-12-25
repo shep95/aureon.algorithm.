@@ -1,10 +1,9 @@
-# Every push to main updates the Hugging Face page (card, code, docs, assets).
+# Run by hand (actions tab) to update the Hugging Face page (card, code, docs, assets).
+# Nothing is published on a push: aureon does not depend on an outside host.
 # Weights are uploaded separately with `scripts/sync_hf.py --weights dist`.
 # Needs the repository secret HF_TOKEN: a Hugging Face write token for houseofasher.
 name: sync to hugging face
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
