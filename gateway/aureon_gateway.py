@@ -12,6 +12,9 @@ What it adds on top of the model server:
   keys and limits  bearer keys (AUREON_GATEWAY_KEYS), per-client rate limit, body size cap
   redaction        secrets are masked in tool results and in the gateway's log
   agent            POST /v1/agent runs a tool loop with a step budget (tools in tools.py)
+  structured       response_format json_schema is checked; one retry with the problems listed
+  long chats       older turns are summarized once a chat passes --compress-at tokens
+  memory           POST /v1/memory (add/list/delete/clear), encrypted per user; "memory": true recalls it
 
 Only the python standard library is used.
 """
@@ -33,6 +36,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import features  # noqa: E402
 import tools  # noqa: E402
 
 log = logging.getLogger("aureon")
@@ -253,6 +257,55 @@ def run_agent(upstream: str, goal: str, enabled: list[str], max_steps: int = 6, 
     return {"answer": msg.get("content") or "", "steps": steps, "stopped": "step budget"}
 
 
+# ---------------------------------------------------------------- full chat pipeline
+def _asker(upstream: str) -> features.Ask:
+    def ask(messages: list[dict]) -> str:
+        body = {"messages": messages, "temperature": 0.2, "max_tokens": 600, "chat_template_kwargs": {"enable_thinking": False}}
+        return post_json(upstream + "/v1/chat/completions", body)["choices"][0]["message"].get("content") or ""
+    return ask
+
+
+def _add_to_system(messages: list[dict], text: str) -> list[dict]:
+    if messages and messages[0].get("role") == "system" and isinstance(messages[0].get("content"), str):
+        return [{**messages[0], "content": messages[0]["content"] + "\n\n" + text}] + messages[1:]
+    return [{"role": "system", "content": text}] + messages
+
+
+def chat_pipeline(cfg: dict, body: dict, user: str) -> dict:
+    """Everything a chat request goes through, apart from http itself."""
+    up = cfg["upstream"]
+    use_memory = bool(body.pop("memory", False))
+    upstream_body, info = prepare(body, cfg.get("persona"))
+    msgs = upstream_body["messages"]
+    vault = cfg.get("vault")
+    if use_memory and vault:
+        last = next((m for m in reversed(msgs) if m.get("role") == "user"), {})
+        notes = vault.recall(user, _text_of(last.get("content")))
+        if notes:
+            msgs = _add_to_system(msgs, "things this user asked you to remember:\n- " + "\n- ".join(notes))
+            info["memories_used"] = len(notes)
+    compressor = cfg.get("compressor")
+    if compressor:
+        msgs, squeezed = compressor(msgs, _asker(up))
+        info["compressed_history"] = squeezed
+    upstream_body["messages"] = msgs
+    schema = features.schema_of(upstream_body)
+    reply = post_json(up + "/v1/chat/completions", upstream_body)
+    if schema is not None:
+        text = reply["choices"][0]["message"].get("content") or ""
+        _, errs = features.check_json(text, schema)
+        if errs:  # one retry with the problems spelled out
+            retry = dict(upstream_body, messages=msgs + [{"role": "assistant", "content": text},
+                         {"role": "user", "content": "that json doesn't match the schema: " + "; ".join(errs[:8]) + ". reply with corrected json only."}])
+            reply = post_json(up + "/v1/chat/completions", retry)
+            _, errs = features.check_json(reply["choices"][0]["message"].get("content") or "", schema)
+        info["schema_ok"] = not errs
+        if errs:
+            info["schema_errors"] = errs[:8]
+    reply["aureon"] = info
+    return reply
+
+
 # ---------------------------------------------------------------- http
 class Gateway(BaseHTTPRequestHandler):
     server_version = "aureon-gateway/1.0"
@@ -312,14 +365,17 @@ class Gateway(BaseHTTPRequestHandler):
         self._send(404, {"error": {"message": "not found"}})
 
     def do_POST(self):
-        if self.path not in ("/v1/chat/completions", "/v1/agent"):
+        if self.path not in ("/v1/chat/completions", "/v1/agent", "/v1/memory"):
             return self._send(404, {"error": {"message": "not found"}})
-        if not self._guard():
+        client = self._guard()
+        if not client:
             return
         body = self._body()
         if body is None:
             return
         up = self.cfg["upstream"]
+        # memory is per user: the api key identifies the owner, "user" picks a profile under it
+        user = client + ":" + str(body.get("user", ""))[:64]
         try:
             if self.path == "/v1/agent":
                 goal = str(body.get("goal") or "").strip()
@@ -328,12 +384,14 @@ class Gateway(BaseHTTPRequestHandler):
                 enabled = [t for t in body.get("tools", ["calculate", "fetch_url", "search_files"]) if t in self.cfg["tools"]]
                 steps = max(1, min(int(body.get("max_steps", 6)), self.cfg["max_steps"]))
                 return self._send(200, run_agent(up, goal, enabled, steps, str(body.get("reasoning", "low"))))
-            upstream_body, info = prepare(body, self.cfg.get("persona"))
-            log.info("chat level=%s max_tokens=%s flagged=%s", info["level"], info["max_tokens"], info["flagged_tool_results"])
-            if upstream_body.get("stream"):
+            if self.path == "/v1/memory":
+                return self._memory(body, user)
+            if body.get("stream"):
+                upstream_body, info = prepare(body, self.cfg.get("persona"))
                 return self._stream(up, upstream_body)
-            reply = post_json(up + "/v1/chat/completions", upstream_body)
-            reply["aureon"] = info
+            reply = chat_pipeline(self.cfg, body, user)
+            info = reply["aureon"]
+            log.info("chat level=%s max_tokens=%s flagged=%s", info["level"], info["max_tokens"], info["flagged_tool_results"])
             self._send(200, reply)
         except ValueError as e:
             self._send(400, {"error": {"message": str(e)}})
@@ -342,6 +400,22 @@ class Gateway(BaseHTTPRequestHandler):
         except Exception as e:
             log.exception("request failed")
             self._send(502, {"error": {"message": f"model server unavailable: {type(e).__name__}"}})
+
+    def _memory(self, body: dict, user: str):
+        vault = self.cfg.get("vault")
+        if not vault:
+            return self._send(400, {"error": {"message": "memory is off: set AUREON_MEMORY_KEY (and install cryptography)"}})
+        action = body.get("action")
+        if action == "add":
+            return self._send(200, {"saved": vault.add(user, str(body.get("text", "")))})
+        if action == "list":
+            return self._send(200, {"memories": vault.list(user)})
+        if action == "delete":
+            return self._send(200, {"deleted": vault.delete(user, int(body.get("id", -1)))})
+        if action == "clear":
+            vault.clear(user)
+            return self._send(200, {"cleared": True})
+        return self._send(400, {"error": {"message": "action must be add, list, delete or clear"}})
 
     def _stream(self, up: str, body: dict):
         req = urllib.request.Request(up + "/v1/chat/completions", data=json.dumps(body).encode(),
@@ -379,14 +453,19 @@ def main():
     ap.add_argument("--max-steps", type=int, default=12)
     ap.add_argument("--tools", default="calculate,fetch_url,search_files,ledger_add" + (",run_python" if os.environ.get("AUREON_ENABLE_PYTHON") == "1" else ""))
     ap.add_argument("--persona", help="path to the persona folder (persona/)")
+    ap.add_argument("--compress-at", type=int, default=24000, help="summarize older turns past this many tokens (0 = never)")
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     keys = {k.strip() for k in os.environ.get("AUREON_GATEWAY_KEYS", "").split(",") if k.strip()}
     if a.host not in ("127.0.0.1", "localhost", "::1") and not keys:
         sys.exit("refusing to listen beyond this machine without AUREON_GATEWAY_KEYS")
+    vault = None
+    if os.environ.get("AUREON_MEMORY_KEY"):
+        vault = features.Vault(os.environ.get("AUREON_MEMORY_DIR", "aureon-memory"), os.environ["AUREON_MEMORY_KEY"])
     Gateway.cfg = dict(upstream=a.upstream.rstrip("/"), keys=keys, limiter=RateLimiter(a.rate, a.burst),
                        max_body=a.max_body, max_steps=a.max_steps, tools=set(a.tools.split(",")),
-                       persona=load_persona(a.persona))
+                       persona=load_persona(a.persona), vault=vault,
+                       compressor=features.Compressor(limit=a.compress_at) if a.compress_at else None)
     srv = ThreadingHTTPServer((a.host, a.port), Gateway)
     srv.daemon_threads = True
     log.info("aureon gateway on %s:%s -> %s", a.host, a.port, a.upstream)
