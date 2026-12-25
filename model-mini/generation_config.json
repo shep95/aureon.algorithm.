@@ -1,0 +1,13 @@
+{
+  "_comment": "aureon defaults: Qwen's recommended non-thinking settings. presence_penalty 1.5 is set in scripts/serve.sh because transformers has no such field.",
+  "do_sample": true,
+  "temperature": 0.7,
+  "top_p": 0.8,
+  "top_k": 20,
+  "repetition_penalty": 1.0,
+  "eos_token_id": [
+    248046,
+    248044
+  ],
+  "pad_token_id": 248044
+}
