@@ -607,6 +607,8 @@ def load_persona(path: str | None):
     sys.path.insert(0, str(pathlib.Path(path).resolve().parent))
     import importlib
     mod = importlib.import_module(pathlib.Path(path).name + ".build")
+    if os.environ.get("AUREON_PERSONA_LITE") == "1":  # small models such as aureon-mini
+        mod.LITE = True
     return mod.system_prompt
 
 
