@@ -64,7 +64,8 @@ MATH_HINTS = re.compile(
     r"(?i)(\d+\s*/\s*\d+\s*[-+*/]"                    # fraction arithmetic: 3/4 + 1/6
     r"|\d{2,}\s*[*/x×÷]\s*\d{2,}|\d{3,}\s*[-+]\s*\d{3,}"   # 237 * 48, 1234 + 5678 (not 17 + 25)
     r"|\b\d+\s+days? (from|after|before)\b|\bwhat day (is|was|will)\b.*\d"  # date arithmetic
-    r"|\bnext number\b|\bwithout (using )?the letter\b)")
+    r"|\bnext number\b|\bwithout (using )?the letter\b"
+    r"|\b(add|sum|reduce)\w*\b.{0,30}\bdigits?\b|\bdigits?\b.{0,30}\b(add|sum|reduce)\w*)")  # digit sums
 HARD_HINTS = re.compile(
     r"(?i)\b(prove|proof|derive|step[- ]by[- ]step|debug|why does|optimi[sz]e|algorithm|complexity|"
     r"plan|architecture|design a|trade-?offs?|compare .* and|analy[sz]e|calculate|solve|equation|"
