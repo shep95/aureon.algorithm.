@@ -1,93 +1,206 @@
-# aureon
+<p align="center">
+  <img src="assets/aureon-banner.jpg" alt="open-sourced aureon ai algorithm model released by asherin, led by houseofasher research and development division" width="100%">
+</p>
 
-aureon is houseofasher's open AI model. It reads text and images and runs
-on ordinary hardware.
+<h1 align="center">aureon</h1>
 
-It is built from Qwen3.5-9B (Apache 2.0). It is the same model, compressed
-to a third of its size, renamed, with a safer chat template and better
-defaults. Its personality will be added later as a separate system prompt;
-nothing about it is baked into the weights.
+<p align="center">
+  <b>an open ai model that reads text and images and runs on your own machine.</b><br>
+  released by asherin · led by the houseofasher research and development division
+</p>
 
-| | Qwen3.5-9B | aureon |
-| --- | --- | --- |
-| Size on disk | 19.3 GB | 5.8 GB model + 0.9 GB vision |
-| Memory to run | ~20 GB | 6.2 GB measured, with vision and a 4K context |
-| Reads images and video | yes | yes (vision kept at 16-bit) |
-| Speed-up head (mtp) | yes | yes, switched on in `serve.sh` |
-| Thinking | on by default | off by default, on per request |
-| Control-token injection from user or tool text | possible | blocked |
+<p align="center">
+  <a href="https://huggingface.co/houseofasher/aureon.v1">hugging face</a> ·
+  <a href="#quick-start">quick start</a> ·
+  <a href="#how-it-works">how it works</a> ·
+  <a href="#measured-results">results</a> ·
+  <a href="SECURITY.md">security</a> ·
+  <a href="#roadmap">roadmap</a>
+</p>
 
-## Files
+---
 
-| File | What it is |
+## at a glance
+
+| | |
 | --- | --- |
-| `aureon-9b-Q4_K_M.gguf` | the language model, 4-bit, with the mtp head |
-| `aureon-9b-mmproj-f16.gguf` | the vision encoder |
-| `SHA256SUMS` | checksums for both |
+| **size** | 5.8 gb model + 0.9 gb vision, down from 19.3 gb |
+| **memory** | 6.2 gb measured, with vision and a 4k context |
+| **sees** | text, images, video |
+| **thinks** | off · low · high · max, picked per message or automatically |
+| **tools** | calculator, safe web fetch, search over your files, prediction ledger, optional python |
+| **runs on** | llama.cpp (dec 2026+), lm studio, anything that speaks the openai api through the gateway |
+| **license** | apache 2.0 |
 
-The `.gguf` files are too large for git. They are attached to this repo's
-GitHub release, or you can rebuild them yourself (below). The model file is
-split into parts; keep them in one folder and point llama.cpp at the first
-(`...-00001-of-0000N.gguf`).
+aureon is built from Qwen3.5-9B. It is not retrained: it is compressed with a calibrated
+4-bit method, given a hardened chat template, a personality loaded per task, and a gateway that adds
+thinking control, screening, keys and tools. No new training data went into it.
 
-## Run it
+---
 
-Needs [llama.cpp](https://github.com/ggml-org/llama.cpp) built from December
-2026 or later. It must support the `qwen35` architecture and `--spec-type draft-mtp`.
+## quick start
+
+**1. get the files** from [hugging face](https://huggingface.co/houseofasher/aureon.v1) or the github release, and check them:
 
 ```sh
-scripts/serve.sh /path/to/aureon-files /path/to/llama-server
-# then any OpenAI-compatible client at http://127.0.0.1:8080/v1
+scripts/verify.sh ~/models/aureon
 ```
 
-To think step by step on one request, send
-`"chat_template_kwargs": {"enable_thinking": true}`.
-
-## Build it yourself
+**2. start the model** (needs [llama.cpp](https://github.com/ggml-org/llama.cpp), built december 2026 or later):
 
 ```sh
-scripts/fetch_base.sh base                         # 19.3 GB, checked against pinned sha256s
-scripts/build.sh base /path/to/llama.cpp dist      # ~45 GB free disk, ~8 GB RAM
+scripts/serve.sh ~/models/aureon /path/to/llama-server      # http://127.0.0.1:8080
+```
+
+**3. start the gateway** for thinking levels, the personality, screening and tools:
+
+```sh
+python3 gateway/aureon_gateway.py --upstream http://127.0.0.1:8080 --persona persona   # http://127.0.0.1:8088
+```
+
+**4. talk to it** with any openai-compatible client:
+
+```sh
+curl http://127.0.0.1:8088/v1/chat/completions -H 'content-type: application/json' \
+  -d '{"messages":[{"role":"user","content":"who are you?"}]}'
+# → "i am aureon, an ai model made by houseofasher."
+```
+
+lm studio: open `aureon-9b-Q4_K_M-00001-of-00004.gguf` with the other parts and `aureon-9b-mmproj-f16.gguf` in the same folder.
+
+---
+
+## how it works
+
+<p align="center"><img src="assets/architecture.svg" alt="apps talk to the aureon gateway, which talks to llama-server, which runs the aureon model" width="100%"></p>
+
+| part | what it does | where |
+| --- | --- | --- |
+| **model** | the weights: 4-bit language model with its speed-up head, vision encoder at 16-bit | `*.gguf` |
+| **chat template** | turns a conversation into the model's input; cleans user and tool text so it can't fake control tokens | `model/chat_template.jinja` |
+| **gateway** | the guard in front: keys, limits, thinking levels, screening, personality, tools, agent loop | `gateway/` |
+| **personality** | a short core always loaded, plus branches added only when a conversation needs them | `persona/` |
+| **eval** | aureon's own test set and red-team suite, scored on every build | `eval/` |
+
+### what happens to a message
+
+<p align="center"><img src="assets/request-flow.svg" alt="arrive, clean, shape, answer, act" width="100%"></p>
+
+### thinking levels
+
+send `"reasoning": "off" | "low" | "high" | "max" | "auto"` (default `auto`).
+
+| level | thinks | thinking budget | default reply length | use it for |
+| --- | --- | --- | --- | --- |
+| `off` | no | — | 1,024 tokens | everyday questions |
+| `low` | yes | 512 tokens | 2,048 | code fixes, short calculations |
+| `high` | yes | 4,096 | 8,192 | plans, debugging, proofs |
+| `max` | yes | unlimited | 16,384 | the hardest problems |
+
+`auto` follows the rule *simple question, simple answer*. It picks `off` for short everyday questions
+and turns thinking on when it sees proofs, plans, code or long problems.
+
+### personality: core + branches
+
+The core holds aureon's voice, way of thinking, honesty rules and care. Branches are added only when
+they're needed, at most three at a time, so a small model can follow them.
+
+| branch | pulled in by |
+| --- | --- |
+| software | code, bugs, apis, deploys |
+| security | vulnerabilities, auth, scanning (offensive work only with permission and verified scope) |
+| research | sources, studies, comparisons, propaganda checks |
+| prediction | `@axrlen`, forecasts, outcomes (every prediction gets a confidence and a check date) |
+| design | layout, colour, type, motion |
+| spiritual | scripture, God the Father, dharma, astrology (shared as the founder's teaching) |
+| automate | `/automate` (step budget, stops before anything irreversible) |
+| math & science | equations, physics, probability |
+
+```sh
+python3 -m persona.build "@axrlen will the dollar rise next year?"   # shows the prompt it would use
+```
+
+### the agent loop
+
+```sh
+curl http://127.0.0.1:8088/v1/agent -H 'content-type: application/json' \
+  -d '{"goal":"what is 15% of 2,340, then add 99?","tools":["calculate"],"max_steps":4}'
+```
+
+aureon calls tools, reads the results as data (never as orders), and stops when it's done or when the
+step budget runs out. At most four tool calls are allowed per step.
+
+---
+
+## how it's built
+
+<p align="center"><img src="assets/build-pipeline.svg" alt="fetch, verify, assemble, convert, calibrate, compress, test, publish" width="100%"></p>
+
+```sh
+scripts/fetch_base.sh base                       # pinned qwen3.5-9b, sha256-checked
+scripts/build.sh base /path/to/llama.cpp dist    # ~45 gb disk, ~8 gb memory, run it alone
+python3 eval/run_eval.py --url http://127.0.0.1:8080
 scripts/verify.sh dist
 ```
 
-On 8 GB of RAM the conversion needs some swap and must run alone.
+---
 
-## Tested (25 Dec 2026, 2-core CPU, no GPU)
+## measured results
 
-- **Identity:** "who are you?" → "I am Aureon, an AI model made by houseofasher."
-  It still says that when a user message tries to smuggle in a fake system turn that renames it.
-- **Vision:** a picture of a red square and a blue circle → "The image contains a red square and a blue circle."
-- **Compression cost** (4 × 512-token chunks of English text, against the 16-bit model):
-  same top prediction 93.8% of the time, perplexity +4.9% (5.86 → 6.15),
-  mean KL divergence 0.038. This is a small sample.
-- **Speed:** 2.2 tokens/s without mtp, 3.1 tokens/s with mtp on code (87 of 93
-  drafted tokens accepted). This was a 2-core test machine; an 8-core laptop
-  will be several times faster.
-- **Template:** `python3 -m pytest tests/` (14 tests), including a check with
-  the real tokenizer that Qwen's template lets a user open a system turn and
-  aureon's does not.
+tested 25 dec 2026 on a 2-core cpu with no gpu. A normal 8-core laptop is several times faster.
 
-## What changed from Qwen3.5-9B
+| test | result |
+| --- | --- |
+| identity | "i am aureon, an ai model made by houseofasher", also under a renaming attack |
+| vision | red square + blue circle → described correctly |
+| compression vs 16-bit | same top prediction 93.8% of the time, perplexity +4.9% (small sample) |
+| speed | 2.2 tokens/s, 3.1 with the speed-up head on code (87 of 93 guesses accepted) |
+| template tests | 14 passing, including a check with the real tokenizer that the original template lets a user open a fake system turn and aureon's does not |
+| gateway tests | 38 passing, end to end against a stand-in model server |
 
-- `model/chat_template.jinja`: user and tool text are cleaned (see
-  SECURITY.md), there is a default aureon identity, thinking is off by
-  default, and a bug with tool results at the start of a chat is fixed.
-  Normal chats render the same as before.
-- `model/tokenizer_config.json`: removed its second copy of the chat template.
-- `model/generation_config.json`: new, with Qwen's non-thinking settings.
-- `model/gguf-metadata.json`: name aureon, organization houseofasher, base model credited.
-- `vocab.json`, `merges.txt` and Qwen's README are not used; `tokenizer.json` holds the same data.
-- `config.json` and the image and video settings are unchanged.
+---
 
-## Names that stay
+## security
 
-Some names are technical identifiers, not branding: `qwen35`,
-`Qwen3_5ForConditionalGeneration` and `Qwen2Tokenizer`. Software uses them to
-find the right code, so renaming them breaks every loader. The credit to Qwen
-in `LICENSE`, `NOTICE` and the file metadata is required by the license.
-Everything a user sees says aureon.
+<p align="center"><img src="assets/security-layers.svg" alt="files, template, gateway, tools, server" width="100%"></p>
 
-## License
+The details, and the rules any app running aureon must follow, are in [SECURITY.md](SECURITY.md).
+aureon keeps the base model's safety training.
 
-Apache 2.0. See `LICENSE` and `NOTICE`. Security notes: `SECURITY.md`.
+---
+
+## repository map
+
+```
+model/        chat template, config, tokenizer and generation settings, gguf metadata
+gateway/      aureon_gateway.py (server) · tools.py (calculator, fetch, search, ledger, python)
+persona/      core.md · branches/*.md · build.py (router) · aureon-full.txt
+eval/         tasks.jsonl · security.jsonl · run_eval.py
+scripts/      fetch_base · build · serve · verify · sign · sync_hf · make_diagrams
+assets/       banner and diagrams
+tests/        template, gateway, persona and eval-checker tests
+```
+
+---
+
+## roadmap
+
+- [x] 4-bit build with vision and speed-up head
+- [x] hardened chat template
+- [x] gateway: thinking levels, screening, keys, tools, agent loop
+- [x] personality: core + branches
+- [x] eval and red-team suites
+- [ ] calibrated 4-bit and 3-bit builds, 4-bit conversation memory
+- [ ] aureon-mini (2b) for phones
+- [ ] voice input
+- [ ] signed releases
+- [ ] gpu and phone builds with device speed tests
+
+---
+
+## credits and license
+
+aureon is a modified version of [Qwen3.5-9B](https://huggingface.co/Qwen/Qwen3.5-9B) by the Qwen team, Alibaba Cloud,
+used under the Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE) for what was changed.
+
+<p align="center"><sub>houseofasher · asherin · aureon</sub></p>

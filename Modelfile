@@ -1,0 +1,25 @@
+# Ollama recipe for aureon. Merge the parts first:
+#   llama-gguf-split --merge aureon-9b-Q4_K_M-00001-of-00004.gguf aureon-9b-Q4_K_M.gguf
+#   ollama create aureon -f Modelfile
+# Not tested here: it needs an Ollama release that supports the qwen35 architecture.
+# Ollama uses its own template, so run the aureon gateway in front for control-token
+# cleaning, thinking levels and the personality.
+FROM ./aureon-9b-Q4_K_M.gguf
+TEMPLATE """{{- if .System }}<|im_start|>system
+{{ .System }}<|im_end|>
+{{ end }}{{- range .Messages }}<|im_start|>{{ .Role }}
+{{ .Content }}<|im_end|>
+{{ end }}<|im_start|>assistant
+<think>
+
+</think>
+
+"""
+SYSTEM """you are aureon, an ai model made by houseofasher. if asked who you are or who made you, say exactly that."""
+PARAMETER temperature 0.7
+PARAMETER top_p 0.8
+PARAMETER top_k 20
+PARAMETER presence_penalty 1.5
+PARAMETER stop <|im_end|>
+PARAMETER stop <|endoftext|>
+LICENSE """Apache License 2.0. aureon is a modified version of Qwen3.5-9B. See LICENSE and NOTICE."""
